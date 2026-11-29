@@ -93,6 +93,55 @@
       },
       "scripts": [],
       "notes": "### Added\n\n- `from_components(...)`: builds a quaternion from the 12 numbers returned by\n  `CFrame:GetComponents()` (position is ignored).\n- `to_components(q)`: returns the nine rotation numbers in the same\n  column-major order as `CFrame:GetComponents()`.\n- `to_matrix(q)`: returns the `right`, `up` and `back` basis vectors.\n- `apply(q, v, inverse?)`: rotates a vector, optionally by the inverse rotation.\n- `multiply(a, b)`: quaternion composition; `apply(multiply(a, b), v)` equals\n  `apply(a, apply(b, v))`.\n- `canonical_w(v)` and `canonical_w(x, y, z)`: reconstructs the implicit `w`.\n- `tests/`: dependency-free test suite (43 tests), accuracy checks against\n  double-precision references and a benchmark against the RbxUtil Quaternion\n  reference. See `src/quat/tests/README.md`.\n\n### Changed\n\n- **Breaking:** `rotate` was renamed to `rotate_towards` to match the operation\n  it performs and the RbxUtil name (`RotateTowards`).\n- **Breaking:** the exported types are now `quaternion` and `library` instead of\n  `Quaternion` and `Library`.\n- `euler` now returns the inverse of `from_euler` (`qy * qx * qz`) instead of a\n  different Euler convention. It uses `asin`/`atan2` and has a gimbal-lock\n  branch that returns `z = 0`.\n- `create` now normalizes or rescales the vector part as a whole. The old\n  implementation clamped `x`, `y` and `z` independently, which could produce a\n  non-unit, non-canonical result.\n- `from_axis` defaults changed: a `nil` or zero axis falls back to `+Y`, and a\n  `nil` angle means `0` (identity). Previously the axis defaulted to `(1, 1, 1)`\n  and the angle to `1`.\n- `from_looked` now projects the up vector onto the plane perpendicular to the\n  look direction and handles a collinear up vector with a fallback axis instead\n  of returning `NaN`.\n- `from_euler`, `from_looked`, `multiply`, `slerp`, `rotate_towards` and\n  `from_components` now canonicalize the sign of the stored rotation: when the\n  computed `w` is negative, the vector part is negated too.\n- `euler` documentation now states that rotations are stored canonically\n  (`w >= 0`), so an equivalent angle triple may be returned when the scalar\n  part is negative.\n\n### Fixed\n\n- `from_euler` and `multiply` stored the conjugate rotation when the computed\n  `w` was negative: `w` is reconstructed as `sqrt(1 - |v|^2) >= 0`, so the\n  vector part must be flipped with it. Example: `from_euler(2, -2, 2)` used to\n  rotate a unit axis with an error of `1.1`; it now matches a double-precision\n  reference within `5e-8`.\n- `euler` was not the inverse of `from_euler`; the old extraction mixed a\n  different axis order and produced up to ~`0.88 rad` of rotation error.\n- `from_looked` could divide by zero or return a non-orthonormal matrix when the\n  up vector was collinear with the look direction.\n\n### Performance\n\n- Stored size remains 16 bytes per quaternion (three `float32` components in a\n  native `vector`) versus 192 bytes for the RbxUtil reference (frozen table plus\n  metatable per result): 12x less memory and no heap allocation per operation.\n- With `-O2 --codegen`, the benchmark is 1.3x–5.9x faster per operation on\n  constructors, `apply`, `multiply`, `normalize`, `slerp`, `rotate_towards`,\n  `dot`, `magnitude`, `euler` and `axis`; reading `w` (`scalar()`) remains\n  slower than RbxUtil's stored `.W`.\n- The whole benchmark sum is 2.8x faster with codegen. Because the reference\n  still allocates a table per result and the benchmark shim cannot model\n  Roblox's C++ `Vector3`/`CFrame`, treat the practical advantage on\n  allocation-heavy workloads as roughly an order of magnitude (≈10x); this is a\n  memory/allocation claim, not a per-call CPU claim."
+    },
+    {
+      "version": "0.2.0",
+      "sha256": "bfd4bc7e4c578544e02991f7cdd33913bafbf7f381aaf4ce1367dfa907f76513",
+      "published_at": "2026-11-29T22:46:12.1799935+00:00",
+      "manifest": {
+        "name": "ifmnb/quat",
+        "authors": [
+          "IFMNB"
+        ],
+        "description": "A half-cropped quaternion based on a vector without the w part.",
+        "license": "MPLv2",
+        "version": "0.2.0",
+        "keywords": [
+          "quaternion",
+          "vector",
+          "universal"
+        ],
+        "registry": "crater",
+        "repository": "https://github.com/IFMNB/luau-geometry",
+        "can_publish": true,
+        "registries": {},
+        "import_to": "shared",
+        "path_to_main": "init.luau",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "overrides": [],
+        "workspace": [],
+        "scripts": {},
+        "tools": {},
+        "package_scripts": {
+          "block": false,
+          "allow": []
+        },
+        "package_files": {
+          "exclude": [
+            "tests/"
+          ],
+          "allow": []
+        },
+        "monorepository-elements": {},
+        "interface": false,
+        "realized_interfaces": [],
+        "$schema": "https://raw.githubusercontent.com/TheExeDEV/crater/main/schemas/crater.schema.json"
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- `from_matrix(right, up, back)`: builds a quaternion from an orthonormal basis\n  supplied as matrix columns. `nil` vectors fall back to `+X`, `+Y` and `+Z`,\n  so `from_matrix()` is the identity. The result goes through\n  `from_components`, so it is canonicalized (`w >= 0`).\n- Tests for the `from_matrix` basis order, argument defaults, component layout,\n  `to_matrix` round-trip and float32 accuracy (48 tests total).\n\n### Changed\n\n- Documentation now states the left-handed ZYX convention and shows how to pass\n  a Roblox `CFrame` basis (`RightVector`, `UpVector`, `-LookVector`)."
     }
   ]
 }

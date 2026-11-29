@@ -21,7 +21,8 @@
     even less profitable than implementing a suitable version.
 
 	Remember: `w = sqrt(max(0, 1 - x^2 - y^2 - z^2))`, so `w >= 0` and every rotation
-	is stored in its shortest form.
+	is stored in its shortest form. In addition, the quaternion uses the left-hand coordinate system ZYX(+X +Y +Z). Therefore,
+	always do `-Z` in the case of, for example, Roblox. Learn more from the documentation of your API.
 ]=]
 export type quaternion = vector
 
@@ -95,6 +96,19 @@ export type library = {
 		r21: number,
 		r22: number
 	) -> quaternion,
+
+	--[[
+		Builds a quaternion from three orthonormal basis vectors used as the matrix
+		columns: `right`, `up` and `back` (`-LookVector` in Roblox terms). A `nil`
+		vector falls back to `+X`, `+Y` or `+Z`, so `from_matrix()` is the identity.
+		The vectors are assumed to be orthonormal and are not normalized here.
+
+		```luau
+		-- CFrame uses a right-hand coordinate system, where -Z is in front and +Z is behind.
+		local q = Quat.from_matrix(CF.RightVector, CF.UpVector, -CF.LookVector)
+		```
+	]]
+	read from_matrix: (right: vector?, up: vector?, back: vector?) -> quaternion,
 
 	--[[
 		Returns the 9 rotation components in `CFrame.new` order, so a quaternion can be
@@ -269,6 +283,7 @@ export type library = {
 }
 
 const EPSILON: number = 1e-5
+const X_AXIS: vector = vector.create(1, 0, 0)
 const Y_AXIS: vector = vector.create(0, 1, 0)
 const Z_AXIS: vector = vector.create(0, 0, 1)
 
@@ -327,6 +342,19 @@ const library: library = {
 		const qz = cx * cy * sz - cz * sx * sy
 
 		return if w < 0 then vector.create(-qx, -qy, -qz) else vector.create(qx, qy, qz)
+	end,
+
+	from_matrix = function(right: vector?, up: vector?, back: vector?): quaternion
+		right = right or X_AXIS
+		up = up or Y_AXIS
+		back = back or Z_AXIS
+
+		return private.self.from_components(
+			0, 0, 0,
+			right.x, up.x, back.x,
+			right.y, up.y, back.y,
+			right.z, up.z, back.z
+		)
 	end,
 
 	from_axis = function(axis: vector?, angle: number?): quaternion
