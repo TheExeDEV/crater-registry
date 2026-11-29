@@ -2,11 +2,11 @@
   "$schema": "https://raw.githubusercontent.com/TheExeDEV/crater/main/schemas/crater.schema.json",
 
   "name": "ifmnb/quat",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "A half-cropped quaternion based on a vector without the w part.",
   "authors": ["IFMNB"],
   "license": "MPLv2",
-  "keywords": [""],
+  "keywords": ["quaternion", "vector", "universal"],
   "repository": "https://github.com/IFMNB/luau-geometry",
 
   "registry": "crater",
@@ -16,7 +16,7 @@
 
   "path_to_main": "init.luau",
   "path_to_definition_files": [],
-  "package_files": { "exclude": [], "allow": [] },
+  "package_files": { "exclude": ["tests/"], "allow": [] },
 
   "import_client": [],
   "import_server": [],
