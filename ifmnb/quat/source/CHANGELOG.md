@@ -8,6 +8,22 @@ Earlier releases used date-based Wally versions (`2609.x`). The entries below
 were reconstructed from the published Wally packages and the repository
 history; the GitHub repository has no tags or release objects for them.
 
+## [0.2.0] - 2026-11-29
+
+### Added
+
+- `from_matrix(right, up, back)`: builds a quaternion from an orthonormal basis
+  supplied as matrix columns. `nil` vectors fall back to `+X`, `+Y` and `+Z`,
+  so `from_matrix()` is the identity. The result goes through
+  `from_components`, so it is canonicalized (`w >= 0`).
+- Tests for the `from_matrix` basis order, argument defaults, component layout,
+  `to_matrix` round-trip and float32 accuracy (48 tests total).
+
+### Changed
+
+- Documentation now states the left-handed ZYX convention and shows how to pass
+  a Roblox `CFrame` basis (`RightVector`, `UpVector`, `-LookVector`).
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

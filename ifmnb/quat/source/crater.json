@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/TheExeDEV/crater/main/schemas/crater.schema.json",
 
   "name": "ifmnb/quat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A half-cropped quaternion based on a vector without the w part.",
   "authors": ["IFMNB"],
   "license": "MPLv2",
