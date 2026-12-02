@@ -1,0 +1,37 @@
+{
+  "$schema": "https://raw.githubusercontent.com/TheExeDEV/crater/main/schemas/crater.schema.json",
+
+  "name": "ifmnb/type-base",
+  "version": "0.1.0",
+  "description": "A file that extends the standard Luau types.",
+  "authors": ["IFMNB"],
+  "license": "MPLv2",
+  "keywords": ["types", "universal"],
+  "repository": "https://github.com/IFMNB/luau-algorithm",
+
+  "registry": "crater",
+  "registries": {},
+  "can_publish": true,
+  "import_to": "shared",
+
+  "path_to_main": "",
+  "path_to_definition_files": ["src/types/base.d.luau"],
+  "package_files": { "exclude": ["src/temp"], "allow": [] },
+
+  "import_client": [],
+  "import_server": [],
+  "import_develop": [],
+  "overrides": [],
+
+  "workspace": [],
+  "scripts": {},
+  "tools": {},
+  "package_scripts": { "block": false, "allow": [] },
+
+  "monorepository-elements": {},
+  "interface": false,
+  "realized_interfaces": [],
+
+  "import_relative": [],
+  "relative": ""
+}
