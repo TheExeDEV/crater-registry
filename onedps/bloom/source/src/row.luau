@@ -1,21 +1,18 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
+local types = require("./types")
 
-type Context = Types.Context
+type Context = types.Context
+
+local read_u32 = buffer.readu32
+local write_u32 = buffer.writeu32
+local copy_bytes = buffer.copy
+local fill_bytes = buffer.fill
+local min = math.min
+local max = math.max
+local floor = math.floor
 
 local row = {}
 
@@ -23,16 +20,16 @@ local MIN_CAPACITY = 64
 
 local refill = function(target: buffer, from: number, count: number, color: number): ()
 	for pixel = from, from + count - 1 do
-		buffer.writeu32(target, pixel * 4, color)
+		write_u32(target, pixel * 4, color)
 	end
 end
 
-row.get = function(context: Context, width: number, color: number): buffer
+row.Get = function(context: Context, width: number, color: number): buffer
 	local target = context._row_buffer
 
 	if target == nil or buffer.len(target) < width * 4 then
 		local previous = if target == nil then 0 else buffer.len(target) // 4
-		local capacity = math.max(width, MIN_CAPACITY, math.floor(previous * 1.5))
+		local capacity = max(width, MIN_CAPACITY, floor(previous * 1.5))
 		target = buffer.create(capacity * 4)
 		context._row_buffer = target
 		context._row_width = 0

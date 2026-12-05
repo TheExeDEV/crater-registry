@@ -40,10 +40,11 @@ Enable **Experience Settings > Security > Allow Mesh / Image APIs** for publishe
 ## Core model
 
 - **Context** - `Bloom.Create()` owns the CPU framebuffer, tile resources, state, scheduler and pipeline.
-- **State** - `SetViewport()`, `ResetViewport()`, `SetClearColor()`.
-- **Draw commands** - pixels, lines, rectangles, triangles, circles, convex polygons, textures and bitmap text.
+- **State** - `SetViewport()`, `ResetViewport()`, `SetClearColor()`, `Fade()`.
+- **Draw commands** - pixels, lines (`DrawLine`, `DrawLineAA`), rectangles (`DrawRectangle`, `DrawRect`), triangles (`DrawTriangle`, `DrawTriangleGradient`), circles (`DrawCircle`, `DrawCircleAA`), convex polygons (`DrawPolygon`), textures (`DrawTexture`, `Texture.DrawSprite`) and text (`DrawText`, `MeasureText`, `Font.Default()`, `Font.FromBytes()`, `Font.FromModule()`).
+- **Bindless rendering & `CommandBuffer`** - integer resource descriptor tables (`RegisterTexture`, `RegisterFont`, `RegisterShader`, `GetTextureByHandle`, `GetFontByHandle`, `GetShaderByHandle`), handle-based draws (`DrawTextureBindless`, `DrawTextBindless`, `ApplyShaderBindless`), and a 32-byte-stride binary command buffer (`CreateCommandBuffer`, `ExecuteCommands`, `QueuePixel`, `QueueRect`, `QueueLine`, `QueueCircle`, `QueueSprite`, `QueueTriangleGradient`, `FlushCommands`) with single-pass damage aggregation.
 - **`EachPixel()`** - runs its callback on every visit, with no read-only cache; it marks the exact bounding box of the pixels that actually changed.
-- **CPU shaders** - `Bloom.CreateShader()` and `canvas:ApplyShader()` transform pixels in a chosen rectangle.
+- **CPU shaders** - `Bloom.CreateShader()`, `canvas:ApplyShader()`, `canvas:RunShader()`, and `canvas:ApplyShaderBindless()` transform pixels in a chosen rectangle or across the full canvas.
 - **Presentation** - `Update()` uploads the damaged rectangle of each dirty tile immediately; `UpdateAsync()` queues tile uploads through an independent cooperative worker loop, without connecting to frame or physics events.
 - **Open pipeline** - `RegisterStage(name, callback, order)` exposes lifecycle hooks for custom CPU work.
 - **Profiling** - `GetStats()` reports actual uploaded region bytes/time, processed shader/texture pixels and glyph counts.
@@ -65,7 +66,23 @@ canvas:DrawTexture(imageTexture, 32, 32, 128, 128, {
 
 `Texture.New(width, height, pixels)` accepts a buffer containing exactly `width * height * 4` RGBA bytes. It copies by default; pass `false` as the fourth argument to avoid a copy and transfer responsibility for the buffer to the caller. `Texture.FromContent(content)` uses Roblox's `AssetService:CreateEditableImageAsync()` and therefore obeys Roblox asset permissions.
 
-`DrawTexture` supports scaling, source rectangles, packed RGBA tint, opacity, alpha blending, and direct replacement (`blend = false`). Nearest-neighbor sampling is used intentionally to keep the CPU path predictable and fast.
+`DrawTexture` supports scaling, source rectangles, packed RGBA tint, opacity, alpha blending, saturating additive blending (`additive = true` via `Color4.BlendAdd`), and direct replacement (`blend = false`). Nearest-neighbor sampling is used intentionally to keep the CPU path predictable and fast.
+
+## Bindless rendering and `CommandBuffer`
+
+Resources can be registered into the context's descriptor tables to receive compact integer handles (`1..N`), and draw commands can be queued into a 32-byte-stride binary `CommandBuffer` with zero per-command Luau table allocations and a single aggregated damage rectangle:
+
+```lua
+local orbHandle = canvas:RegisterTexture(orbTexture)
+local fontHandle = canvas:RegisterFont(Bloom.Font.Default())
+
+canvas:Fade(0.82)
+for i = 1, 2000 do
+    canvas:QueueSprite(orbHandle, px[i], py[i], colors[i], 1, true)
+end
+canvas:FlushCommands()
+canvas:DrawTextBindless(fontHandle, "60 FPS", 12, 12, Color4.FromRGBA(0, 240, 255, 255), 1)
+```
 
 ## CPU shaders
 
@@ -112,7 +129,7 @@ font:Destroy()
 
 Use `Bloom.Font.FromBuffer(fontBuffer, pixelSize, charset, options)` if the bytes are already in a Luau `buffer`. `buffer.fromstring(fontBytes)` converts a binary string to a buffer; it does not decode Base64. `charset` determines which glyphs are rasterized up front. Loading and rasterization should happen once during initialization, never inside the render loop.
 
-`Bloom.Font.New(atlasTexture, glyphs, lineHeight, options)` remains available for custom bitmap atlases. Binary loading supports TrueType-outline TTF fonts with Unicode cmap format 4 or 12, including composite glyphs that use XY offsets and simple transforms. CFF OpenType, WOFF/WOFF2, variable-font axes, and point-attached composite components are not supported; convert those files to a static TrueType-outline TTF first.
+`Bloom.Font.Default()` (and `canvas:GetDefaultFont()`) returns a built-in 8×8 monospace ASCII (`32..126`) bitmap font singleton ready for immediate use without external assets. `Bloom.Font.FromBytes(source, pixelSize, charset, options)` and `Bloom.Font.FromModule(moduleSource, pixelSize, charset, options)` load TrueType or bitmap fonts byte-by-byte from a `ModuleScript`, `{ number }` byte array, `{ ReadByte, Length }` reader, `(i) -> byte?` closure, or `{ Glyphs = ... }` bitmap table. `Bloom.Font.New(atlasTexture, glyphs, lineHeight, options)` remains available for custom bitmap atlases. Binary loading supports TrueType-outline TTF fonts with Unicode cmap format 4 or 12, including composite glyphs that use XY offsets and simple transforms. CFF OpenType, WOFF/WOFF2, variable-font axes, and point-attached composite components are not supported; convert those files to a static TrueType-outline TTF first.
 
 ## Async tasks and stages
 
@@ -202,4 +219,4 @@ The same docs are published at **https://framebuffer-studio.github.io/Bloom/**: 
 
 ## Luau types
 
-Public option tables are explicitly typed (`Bloom.Options`, `Bloom.SubmitOptions`, `Bloom.TextureDrawOptions`, `Bloom.FontOptions`). See [docs/en/14-types.md](docs/en/14-types.md) for examples.
+Public option tables and command buffers are explicitly typed (`Bloom.Options`, `Bloom.SubmitOptions`, `Bloom.TextureDrawOptions`, `Bloom.FontOptions`, `Bloom.CommandBuffer`). See [docs/en/14-types.md](docs/en/14-types.md) for examples.

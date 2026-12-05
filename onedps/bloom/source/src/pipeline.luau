@@ -1,24 +1,13 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
+local types = require("./types")
 
 local env: any = _G
 
-type Stage = Types.Stage
-type Callback = Types.StageCallback
+type Stage = types.Stage
+type Callback = types.StageCallback
 
 type Pipeline = {
 	stages: { Stage },
@@ -141,5 +130,5 @@ local new = function(): Pipeline
 end
 
 return {
-	new = new,
+	New = new,
 }

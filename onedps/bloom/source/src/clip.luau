@@ -1,25 +1,14 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
+local types = require("./types")
 
-type Context = Types.Context
+type Context = types.Context
 
 local clip = {}
 
-clip.viewport = function(context: Context): (number, number, number, number)
+clip.Viewport = function(context: Context): (number, number, number, number)
 	local viewport = context.state.viewport
 	local origin_x = math.floor(viewport.x)
 	local origin_y = math.floor(viewport.y)

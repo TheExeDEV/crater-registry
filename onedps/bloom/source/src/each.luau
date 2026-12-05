@@ -1,24 +1,13 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
-local Clip = require("./clip")
-local Damage = require("./damage")
+local types = require("./types")
+local clip = require("./clip")
+local damage = require("./damage")
 
-type Context = Types.Context
-type PixelCallback = Types.PixelCallback
+type Context = types.Context
+type PixelCallback = types.PixelCallback
 
 local floor = math.floor
 local max = math.max
@@ -28,7 +17,7 @@ local writeu32 = buffer.writeu32
 
 local each = {}
 
-each.each_pixel = function(
+each.EachPixel = function(
 	context: Context,
 	callback: PixelCallback?,
 	x0: number?,
@@ -40,7 +29,7 @@ each.each_pixel = function(
 		return 0
 	end
 
-	local viewport_x0, viewport_y0, viewport_x1, viewport_y1 = Clip.viewport(context)
+	local viewport_x0, viewport_y0, viewport_x1, viewport_y1 = clip.Viewport(context)
 	if viewport_x1 < viewport_x0 or viewport_y1 < viewport_y0 then
 		return 0
 	end
@@ -129,7 +118,7 @@ each.each_pixel = function(
 	end
 
 	if changed_x0 <= changed_x1 then
-		Damage.mark_rect(context, changed_x0, changed_y0, changed_x1, changed_y1)
+		damage.MarkRect(context, changed_x0, changed_y0, changed_x1, changed_y1)
 	end
 
 	return visited

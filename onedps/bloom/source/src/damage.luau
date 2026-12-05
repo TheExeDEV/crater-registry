@@ -1,22 +1,19 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
+local types = require("./types")
 
-type Context = Types.Context
-type Tile = Types.Tile
+type Context = types.Context
+type Tile = types.Tile
+
+local read_u32 = buffer.readu32
+local write_u32 = buffer.writeu32
+local copy_bytes = buffer.copy
+local fill_bytes = buffer.fill
+local min = math.min
+local max = math.max
+local floor = math.floor
 
 local damage = {}
 
@@ -38,10 +35,10 @@ local expand = function(tile: Tile, x0: number, y0: number, x1: number, y1: numb
 		return
 	end
 
-	local local_x0 = math.max(x0, tile.x + 1) - tile.x
-	local local_y0 = math.max(y0, tile.y + 1) - tile.y
-	local local_x1 = math.min(x1, tile.x + tile.w) - tile.x
-	local local_y1 = math.min(y1, tile.y + tile.h) - tile.y
+	local local_x0 = max(x0, tile.x + 1) - tile.x
+	local local_y0 = max(y0, tile.y + 1) - tile.y
+	local local_x1 = min(x1, tile.x + tile.w) - tile.x
+	local local_y1 = min(y1, tile.y + tile.h) - tile.y
 
 	if local_x0 < tile.dmin_x then
 		tile.dmin_x = local_x0
@@ -57,15 +54,15 @@ local expand = function(tile: Tile, x0: number, y0: number, x1: number, y1: numb
 	end
 end
 
-damage.mark_rect = function(context: Context, x0: number, y0: number, x1: number, y1: number): ()
+damage.MarkRect = function(context: Context, x0: number, y0: number, x1: number, y1: number): ()
 	if context._destroyed then
 		return
 	end
 
-	local left = math.floor(x0)
-	local top = math.floor(y0)
-	local right = math.floor(x1)
-	local bottom = math.floor(y1)
+	local left = floor(x0)
+	local top = floor(y0)
+	local right = floor(x1)
+	local bottom = floor(y1)
 
 	if left > right then
 		left, right = right, left
@@ -108,7 +105,7 @@ damage.mark_rect = function(context: Context, x0: number, y0: number, x1: number
 	end
 end
 
-damage.mark_all = function(context: Context): ()
+damage.MarkAll = function(context: Context): ()
 	for index, tile in context.tiles do
 		tile.dirty_full = true
 		tile.dmin_x = tile.w + 1
@@ -119,7 +116,7 @@ damage.mark_all = function(context: Context): ()
 	end
 end
 
-damage.reset = function(tile: Tile, context: Context?, index: number?): ()
+damage.Reset = function(tile: Tile, context: Context?, index: number?): ()
 	tile.dirty_full = false
 	tile.dmin_x = tile.w + 1
 	tile.dmin_y = tile.h + 1
@@ -131,11 +128,10 @@ damage.reset = function(tile: Tile, context: Context?, index: number?): ()
 	end
 end
 
-damage.forget = function(context: Context, index: number): ()
+damage.Forget = function(context: Context, index: number): ()
 	if context._dirty_tiles ~= nil then
 		context._dirty_tiles[index] = nil
 	end
 end
 
 return damage
-
