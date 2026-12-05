@@ -1,26 +1,15 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
-local Core = require("./core")
-local Damage = require("./damage")
-local Platform = require("./platform")
+local types = require("./types")
+local core = require("./core")
+local damage = require("./damage")
+local platform = require("./platform")
 
-type Context = Types.Context
-type Tile = Types.Tile
-type Task = Types.Task
+type Context = types.Context
+type Tile = types.Tile
+type Task = types.Task
 
 type Chunk = {
 	indices: { number },
@@ -39,6 +28,14 @@ type Session = {
 local BYTES_PER_PIXEL = 4
 local MIN_BUDGET = 0.0001
 local CHUNK_SIZE = 16
+
+local read_u32 = buffer.readu32
+local write_u32 = buffer.writeu32
+local copy_bytes = buffer.copy
+local fill_bytes = buffer.fill
+local min = math.min
+local max = math.max
+local floor = math.floor
 
 local env: any = _G
 
@@ -124,12 +121,12 @@ local stage_tile_pixels = function(context: Context, tile: Tile): buffer
 	local scratch = ensure_staging(context, tile_stride * tile.h)
 
 	if tile_stride == source_stride then
-		buffer.copy(scratch, 0, context.pixel_buffer, source_offset, tile_stride * tile.h)
+		copy_bytes(scratch, 0, context.pixel_buffer, source_offset, tile_stride * tile.h)
 		return scratch
 	end
 
 	for row = 0, tile.h - 1 do
-		buffer.copy(scratch, row * tile_stride, context.pixel_buffer, source_offset + row * source_stride, tile_stride)
+		copy_bytes(scratch, row * tile_stride, context.pixel_buffer, source_offset + row * source_stride, tile_stride)
 	end
 
 	return scratch
@@ -152,7 +149,7 @@ local copy_tile_region = function(
 	local source_offset = ((tile.y + top - 1) * context.res_x + (tile.x + left - 1)) * BYTES_PER_PIXEL
 
 	for row = 0, height - 1 do
-		buffer.copy(scratch_buffer, row * row_bytes, context.pixel_buffer, source_offset + row * source_stride, row_bytes)
+		copy_bytes(scratch_buffer, row * row_bytes, context.pixel_buffer, source_offset + row * source_stride, row_bytes)
 	end
 
 	return left, top, right, bottom
@@ -172,10 +169,10 @@ local upload_tile = function(context: Context, index: number): (number, number)
 	local bottom = 0
 
 	if not full then
-		left = math.max(1, math.floor(tile.dmin_x))
-		top = math.max(1, math.floor(tile.dmin_y))
-		right = math.min(tile.w, math.floor(tile.dmax_x))
-		bottom = math.min(tile.h, math.floor(tile.dmax_y))
+		left = max(1, floor(tile.dmin_x))
+		top = max(1, floor(tile.dmin_y))
+		right = min(tile.w, floor(tile.dmax_x))
+		bottom = min(tile.h, floor(tile.dmax_y))
 
 		if left == 1 and top == 1 and right == tile.w and bottom == tile.h then
 			full = true
@@ -189,8 +186,8 @@ local upload_tile = function(context: Context, index: number): (number, number)
 
 	if full then
 		local scratch = stage_tile_pixels(context, tile)
-		position = Platform.vector2(0, 0)
-		size = Platform.vector2(tile.w, tile.h)
+		position = platform.Vector2(0, 0)
+		size = platform.Vector2(tile.w, tile.h)
 		source = scratch
 		uploaded_bytes = tile.w * tile.h * BYTES_PER_PIXEL
 	else
@@ -198,8 +195,8 @@ local upload_tile = function(context: Context, index: number): (number, number)
 		local width = local_right - local_left + 1
 		local height = local_bottom - local_top + 1
 
-		position = Platform.vector2(local_left - 1, local_top - 1)
-		size = Platform.vector2(width, height)
+		position = platform.Vector2(local_left - 1, local_top - 1)
+		size = platform.Vector2(width, height)
 		source = context._upload_scratch :: buffer
 		uploaded_bytes = width * height * BYTES_PER_PIXEL
 	end
@@ -214,7 +211,7 @@ local upload_tile = function(context: Context, index: number): (number, number)
 		return 0, elapsed
 	end
 
-	Damage.reset(tile, context, index)
+	damage.Reset(tile, context, index)
 	context.stats.uploaded_tiles += 1
 	context.stats.uploaded_bytes += uploaded_bytes
 
@@ -324,7 +321,7 @@ end
 
 local cancel = function(context: Context): ()
 	cancel_queued(context)
-	Core.cancel_uploads(context)
+	core.CancelUploads(context)
 end
 
 local update = function(context: Context): ()
@@ -364,7 +361,7 @@ local update_async = function(context: Context, budget: number?): ()
 	end
 
 	if budget ~= nil then
-		context.async.budget = math.max(budget, MIN_BUDGET)
+		context.async.budget = max(budget, MIN_BUDGET)
 	end
 
 	local session = session_for(context)
@@ -482,7 +479,7 @@ local update_async = function(context: Context, budget: number?): ()
 end
 
 return {
-	update = update,
-	update_async = update_async,
-	cancel = cancel,
+	Update = update,
+	UpdateAsync = update_async,
+	Cancel = cancel,
 }
