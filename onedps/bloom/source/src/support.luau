@@ -1,14 +1,3 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
@@ -45,8 +34,8 @@ local report = function(status: types.SupportStatus, message: string, details: s
 end
 
 local exercise = function(editable: any): string?
-	local position = platform.vector2(0, 0)
-	local size = platform.vector2(PROBE_SIZE, PROBE_SIZE)
+	local position = platform.Vector2(0, 0)
+	local size = platform.Vector2(PROBE_SIZE, PROBE_SIZE)
 	editable:WritePixelsBuffer(position, size, buffer.create(PROBE_BYTES))
 	local read_back = editable:ReadPixelsBuffer(position, size)
 
@@ -64,7 +53,7 @@ local exercise = function(editable: any): string?
 end
 
 local probe = function(): types.SupportReport
-	local found, service = pcall(platform.service, "AssetService")
+	local found, service = pcall(platform.Service, "AssetService")
 
 	if not found then
 		return report("disabled", DISABLED_MESSAGE, tostring(service))
@@ -75,7 +64,7 @@ local probe = function(): types.SupportReport
 	end
 
 	local created, result =
-		pcall(service.CreateEditableImage, service, { Size = platform.vector2(PROBE_SIZE, PROBE_SIZE) })
+		pcall(service.CreateEditableImage, service, { Size = platform.Vector2(PROBE_SIZE, PROBE_SIZE) })
 
 	if not created then
 		return report("disabled", DISABLED_MESSAGE, tostring(result))
@@ -101,7 +90,7 @@ end
 
 local support = {}
 
-support.check = function(): types.SupportReport
+support.Check = function(): types.SupportReport
 	if cached ~= nil then
 		return cached
 	end
@@ -115,12 +104,12 @@ support.check = function(): types.SupportReport
 	return result
 end
 
-support.is_supported = function(): boolean
-	return support.check().supported
+support.IsSupported = function(): boolean
+	return support.Check().supported
 end
 
-support.assert_supported = function(): ()
-	local result = support.check()
+support.AssertSupported = function(): ()
+	local result = support.Check()
 
 	if not result.supported then
 		local details = result.details
@@ -128,7 +117,7 @@ support.assert_supported = function(): ()
 	end
 end
 
-support.reset = function(): ()
+support.Reset = function(): ()
 	cached = nil
 end
 

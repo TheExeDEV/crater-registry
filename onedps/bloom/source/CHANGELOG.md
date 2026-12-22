@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.6.0 - Bindless Rendering & Optimizations
+
+### Added
+
+- **Bindless rendering in `Context`.** Integer descriptor tables (`RegisterTexture`, `RegisterFont`, `RegisterShader`, `GetTextureByHandle`, `GetFontByHandle`, `GetShaderByHandle`), handle-based draws (`DrawTextureBindless`, `DrawTextBindless`, `ApplyShaderBindless`), and a 32-byte-stride binary `CommandBuffer` (`CreateCommandBuffer`, `ExecuteCommands`, `GetCommandBuffer`, `QueuePixel`, `QueueRect`, `QueueLine`, `QueueCircle`, `QueueSprite`, `QueueTriangleGradient`, `FlushCommands`) with single-pass damage aggregation and automatic flush in `EndFrame`.
+- **Gouraud-shaded gradient triangles.** `canvas:DrawTriangleGradient(x1, y1, c1, x2, y2, c2, x3, y3, c3)` with analytical per-scanline edge interval clipping and constant horizontal derivative stepping.
+- **SWAR framebuffer decay.** `canvas:Fade(retain)` multiplies R and B channels simultaneously (`0x00FF00FF`) across a contiguous 1D buffer loop when the viewport spans full width.
+- **Additive blending.** `Color4.BlendAdd(destination, source)`, `Color4.FromRGBA`, `Bloom.Color4` direct export, `TextureDrawOptions.additive = true`, and `Texture.DrawSprite`.
+- **Built-in 8x8 font and byte-by-byte module font loading.** `Font.Default()` / `canvas:GetDefaultFont()` singleton covering printable ASCII `32..126`, plus `Font.FromBytes` and `Font.FromModule` supporting `ModuleScript`s, `{ number }` byte arrays, `{ ReadByte, Length }` readers, `(i) -> byte?` closures, and `{ Glyphs = ... }` bitmap tables.
+- **Convenience drawing and shader overloads.** Numeric `Bloom.Create(width, height, tile_size?, options?)`, `canvas:DrawRect(x, y, width, height, color)`, `canvas:DrawLine(..., aa?, thickness?)`, `canvas:DrawCircle(..., aa?)`, optional full-canvas defaults on `canvas:ApplyShader`, `canvas:RunShader`, and instance methods `font:DrawText` / `font:MeasureText` / `canvas:MeasureText`.
+
+### Changed
+
+- Added opaque-destination (`destination >= 0xFF000000`) integer fast paths in `Color4.BlendOver`, `Texture.DrawRegion`, `Texture.DrawGlyph`, and `Line.DrawAA`, plus a direct `0xFFFFFFFF` glyph-texel fast path for opaque tinted text.
+- Standardized all library functions in `src/` to `PascalCase`.
+
 ## 1.5.0 - Rewrite
 
 ### Changed

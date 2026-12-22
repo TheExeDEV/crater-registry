@@ -1,25 +1,14 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Clip = require("./clip")
-local Damage = require("./damage")
-local Types = require("./types")
+local clip = require("./clip")
+local damage = require("./damage")
+local types = require("./types")
 
-type Context = Types.Context
-type UniformMap = Types.UniformMap
-type Callback = Types.ShaderCallback
+type Context = types.Context
+type UniformMap = types.UniformMap
+type Callback = types.ShaderCallback
 
 type Kind = "invert" | "grayscale" | "brightness" | "custom"
 
@@ -34,6 +23,15 @@ type Shader = {
 local LUMA_R = 0.2126
 local LUMA_G = 0.7152
 local LUMA_B = 0.0722
+
+local read_u32 = buffer.readu32
+local write_u32 = buffer.writeu32
+local extract = bit32.extract
+local band = bit32.band
+local bxor = bit32.bxor
+local min = math.min
+local max = math.max
+local floor = math.floor
 
 local shader = {}
 
@@ -51,16 +49,16 @@ local new = function(name: string, callback: Callback, uniforms: UniformMap?): S
 end
 
 local clip_rect = function(context: Context, x0: number, y0: number, x1: number, y1: number): (number, number, number, number)
-	local left = math.floor(math.min(x0, x1))
-	local top = math.floor(math.min(y0, y1))
-	local right = math.floor(math.max(x0, x1))
-	local bottom = math.floor(math.max(y0, y1))
+	local left = floor(min(x0, x1))
+	local top = floor(min(y0, y1))
+	local right = floor(max(x0, x1))
+	local bottom = floor(max(y0, y1))
 
-	local view_left, view_top, view_right, view_bottom = Clip.viewport(context)
-	left = math.max(left, view_left)
-	top = math.max(top, view_top)
-	right = math.min(right, view_right)
-	bottom = math.min(bottom, view_bottom)
+	local view_left, view_top, view_right, view_bottom = clip.Viewport(context)
+	left = max(left, view_left)
+	top = max(top, view_top)
+	right = min(right, view_right)
+	bottom = min(bottom, view_bottom)
 
 	return left, top, right, bottom
 end
@@ -69,7 +67,7 @@ local multiplier_of = function(parameters: UniformMap): number
 	local value = parameters.amount
 
 	if type(value) == "number" then
-		return math.max(value, 0)
+		return max(value, 0)
 	end
 
 	return 1
@@ -86,9 +84,7 @@ local brightness_lut = function(multiplier: number): { number }
 	return lut
 end
 
-shader.new = new
-
-shader.invert = function(): Shader
+local invert = function(): Shader
 	local instance = new("Invert", function(_, _, _, _, color32)
 		return bit32.bxor(color32, 0x00FFFFFF)
 	end)
@@ -97,7 +93,7 @@ shader.invert = function(): Shader
 	return instance
 end
 
-shader.grayscale = function(): Shader
+local grayscale = function(): Shader
 	local instance = new("Grayscale", function(_, _, _, _, color32)
 		local r = bit32.extract(color32, 0, 8)
 		local g = bit32.extract(color32, 8, 8)
@@ -111,7 +107,7 @@ shader.grayscale = function(): Shader
 	return instance
 end
 
-shader.brightness = function(amount: number?): Shader
+local brightness = function(amount: number?): Shader
 	local instance = new("Brightness", function(_, _, _, _, color32, parameters)
 		local multiplier = multiplier_of(parameters)
 		local lut = brightness_lut(multiplier)
@@ -129,7 +125,7 @@ shader.brightness = function(amount: number?): Shader
 	return instance
 end
 
-shader.apply = function(
+local apply = function(
 	context: Context,
 	instance: Types.Shader,
 	x0: number,
@@ -159,53 +155,85 @@ shader.apply = function(
 	local kind = (instance :: any).kind
 
 	if kind == "invert" then
-		Damage.mark_rect(context, left, top, right, bottom)
+		damage.MarkRect(context, left, top, right, bottom)
 
-		for y = top, bottom do
-			local offset = (y - 1) * stride + start_offset
+		if left == 1 and right == context.res_x then
+			for offset = (top - 1) * stride, bottom * stride - 4, 4 do
+				write_u32(pixels, offset, bxor(read_u32(pixels, offset), 0x00FFFFFF))
+			end
+		else
+			for y = top, bottom do
+				local offset = (y - 1) * stride + start_offset
 
-			for _ = left, right do
-				buffer.writeu32(pixels, offset, bit32.bxor(buffer.readu32(pixels, offset), 0x00FFFFFF))
-				offset += 4
+				for _ = left, right do
+					write_u32(pixels, offset, bxor(read_u32(pixels, offset), 0x00FFFFFF))
+					offset += 4
+				end
 			end
 		end
 	elseif kind == "grayscale" then
-		Damage.mark_rect(context, left, top, right, bottom)
+		damage.MarkRect(context, left, top, right, bottom)
 
-		for y = top, bottom do
-			local offset = (y - 1) * stride + start_offset
-
-			for _ = left, right do
-				local color32 = buffer.readu32(pixels, offset)
-				local r = bit32.extract(color32, 0, 8)
-				local g = bit32.extract(color32, 8, 8)
-				local b = bit32.extract(color32, 16, 8)
+		if left == 1 and right == context.res_x then
+			for offset = (top - 1) * stride, bottom * stride - 4, 4 do
+				local color32 = read_u32(pixels, offset)
+				local r = band(color32, 0xFF)
+				local g = extract(color32, 8, 8)
+				local b = extract(color32, 16, 8)
 				local luma = (r * LUMA_R + g * LUMA_G + b * LUMA_B + 0.5) // 1
+				write_u32(pixels, offset, luma * 65793 + band(color32, 0xFF000000))
+			end
+		else
+			for y = top, bottom do
+				local offset = (y - 1) * stride + start_offset
 
-				buffer.writeu32(pixels, offset, luma * 65793 + bit32.band(color32, 0xFF000000))
-				offset += 4
+				for _ = left, right do
+					local color32 = read_u32(pixels, offset)
+					local r = band(color32, 0xFF)
+					local g = extract(color32, 8, 8)
+					local b = extract(color32, 16, 8)
+					local luma = (r * LUMA_R + g * LUMA_G + b * LUMA_B + 0.5) // 1
+
+					write_u32(pixels, offset, luma * 65793 + band(color32, 0xFF000000))
+					offset += 4
+				end
 			end
 		end
 	elseif kind == "brightness" then
 		local lut = brightness_lut(multiplier_of(uniforms or instance.uniforms))
-		Damage.mark_rect(context, left, top, right, bottom)
+		damage.MarkRect(context, left, top, right, bottom)
 
-		for y = top, bottom do
-			local offset = (y - 1) * stride + start_offset
-
-			for _ = left, right do
-				local color32 = buffer.readu32(pixels, offset)
-				local alpha = bit32.band(color32, 0xFF000000)
-
-				buffer.writeu32(
+		if left == 1 and right == context.res_x then
+			for offset = (top - 1) * stride, bottom * stride - 4, 4 do
+				local color32 = read_u32(pixels, offset)
+				local alpha = band(color32, 0xFF000000)
+				write_u32(
 					pixels,
 					offset,
-					lut[bit32.extract(color32, 0, 8)]
-						+ lut[bit32.extract(color32, 8, 8)] * 256
-						+ lut[bit32.extract(color32, 16, 8)] * 65536
+					lut[band(color32, 0xFF)]
+						+ lut[extract(color32, 8, 8)] * 256
+						+ lut[extract(color32, 16, 8)] * 65536
 						+ alpha
 				)
-				offset += 4
+			end
+		else
+			for y = top, bottom do
+				local offset = (y - 1) * stride + start_offset
+
+				for _ = left, right do
+					local color32 = read_u32(pixels, offset)
+					local alpha = band(color32, 0xFF000000)
+
+					write_u32(
+						pixels,
+						offset,
+						lut[band(color32, 0xFF)]
+							+ lut[extract(color32, 8, 8)] * 256
+							+ lut[extract(color32, 16, 8)] * 65536
+							+ alpha
+					)
+					offset += 4
+				end
 			end
 		end
 	else
@@ -217,17 +245,17 @@ shader.apply = function(
 		local v_scale = if v_span > 0 then 1 / v_span else 0
 
 		for y = top, bottom do
-			Damage.mark_rect(context, left, y, right, y)
+			damage.MarkRect(context, left, y, right, y)
 
 			local v = (y - top) * v_scale
 			local offset = (y - 1) * stride + start_offset
 
 			for x = left, right do
 				local u = (x - left) * u_scale
-				local result = callback(x, y, u, v, buffer.readu32(pixels, offset), parameters)
+				local result = callback(x, y, u, v, read_u32(pixels, offset), parameters)
 
 				if result ~= nil then
-					buffer.writeu32(pixels, offset, result)
+					write_u32(pixels, offset, result)
 				end
 
 				offset += 4
@@ -241,5 +269,11 @@ shader.apply = function(
 
 	return processed
 end
+
+shader.New = new
+shader.Invert = invert
+shader.Grayscale = grayscale
+shader.Brightness = brightness
+shader.Apply = apply
 
 return shader

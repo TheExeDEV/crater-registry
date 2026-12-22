@@ -1,29 +1,17 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
+local types = require("./types")
 local clip = require("./clip")
 local damage = require("./damage")
 local texture_module = require("./texture")
 
-type Context = Types.Context
-type Glyph = Types.Glyph
-type GlyphMap = Types.GlyphMap
-type Texture = Types.Texture
-type Font = Types.Font
-export type Options = Types.FontOptions
+type Context = types.Context
+type GlyphMap = types.GlyphMap
+type Texture = types.Texture
+type Font = types.Font
+export type Options = types.FontOptions
 
 type Point = {
 	x: number,
@@ -117,7 +105,7 @@ local read_i16 = function(data: buffer, offset: number): number
 	return if value >= 32768 then value - 65536 else value
 end
 
-local read_f2dot14 = function(data: buffer, offset: number): number
+local read_f2_dot14 = function(data: buffer, offset: number): number
 	return read_i16(data, offset) / 16384
 end
 
@@ -156,7 +144,7 @@ local read_table_directory = function(data: buffer): { [string]: TableEntry }
 	return tables
 end
 
-local find_unicode_cmap = function(data: buffer, cmap: TableEntry): CmapInfo
+local parse_cmap = function(data: buffer, cmap: TableEntry): CmapInfo
 	local record_count = read_u16(data, cmap.offset + 2)
 	local best_offset: number? = nil
 	local best_format = 0
@@ -205,7 +193,7 @@ local parse_font = function(data: buffer): FontFile
 		ascender = read_i16(data, hhea.offset + 4),
 		descender = read_i16(data, hhea.offset + 6),
 		horizontal_metric_count = read_u16(data, hhea.offset + 34),
-		cmap = find_unicode_cmap(data, tables.cmap),
+		cmap = parse_cmap(data, tables.cmap),
 	}
 
 	assert(
@@ -462,15 +450,15 @@ local read_composite_glyph = function(file: FontFile, base: number, depth: numbe
 		local a, b, c, d = 1, 0, 0, 1
 
 		if bit32.btest(flags, COMPOSITE_HAS_SCALE) then
-			a = read_f2dot14(data, cursor)
+			a = read_f2_dot14(data, cursor)
 			d = a
 			cursor += 2
 		elseif bit32.btest(flags, COMPOSITE_HAS_XY_SCALE) then
-			a, d = read_f2dot14(data, cursor), read_f2dot14(data, cursor + 2)
+			a, d = read_f2_dot14(data, cursor), read_f2_dot14(data, cursor + 2)
 			cursor += 4
 		elseif bit32.btest(flags, COMPOSITE_HAS_2X2) then
-			a, b = read_f2dot14(data, cursor), read_f2dot14(data, cursor + 2)
-			c, d = read_f2dot14(data, cursor + 4), read_f2dot14(data, cursor + 6)
+			a, b = read_f2_dot14(data, cursor), read_f2_dot14(data, cursor + 2)
+			c, d = read_f2_dot14(data, cursor + 4), read_f2_dot14(data, cursor + 6)
 			cursor += 8
 		end
 
@@ -754,7 +742,16 @@ local destroy = function(self: Font): ()
 	end
 end
 
-font.new = function(atlas: Texture, glyphs: Types.GlyphInput, line_height: number, options: Options?): Font
+local font_methods: { [string]: any } = {}
+local font_methods_meta: any = { __index = font_methods }
+
+local attach_methods = function(instance: any): Font
+	setmetatable(instance, font_methods_meta)
+
+	return instance
+end
+
+font.New = function(atlas: Texture, glyphs: Types.GlyphInput, line_height: number, options: Options?): Font
 	assert(not atlas.destroyed, "Font.New expects a live texture atlas")
 	assert(line_height > 0, "Font.New expects a positive line height")
 
@@ -766,7 +763,7 @@ font.new = function(atlas: Texture, glyphs: Types.GlyphInput, line_height: numbe
 		normalized[codepoint] = glyph
 	end
 
-	return {
+	return attach_methods({
 		texture = atlas,
 		glyphs = normalized,
 		line_height = math.floor(line_height),
@@ -774,10 +771,10 @@ font.new = function(atlas: Texture, glyphs: Types.GlyphInput, line_height: numbe
 		fallback = settings.fallback or QUESTION_MARK,
 		destroyed = false,
 		Destroy = destroy,
-	}
+	})
 end
 
-font.from_buffer = function(
+font.FromBuffer = function(
 	font_buffer: buffer,
 	pixel_size: number,
 	charset: string?,
@@ -856,16 +853,16 @@ font.from_buffer = function(
 		}
 	end
 
-	return font.new(texture_module.new(atlas_width, atlas_height, atlas, false), glyphs, line_height, options)
+	return font.New(texture_module.New(atlas_width, atlas_height, atlas, false), glyphs, line_height, options)
 end
 
-font.from_string = function(font_data: string, pixel_size: number, charset: string?, options: Options?): Font
+font.FromString = function(font_data: string, pixel_size: number, charset: string?, options: Options?): Font
 	assert(
 		type(font_data) == "string" and #font_data >= 12,
 		"Font.FromString expects a non-empty binary font string"
 	)
 
-	return font.from_buffer(buffer.fromstring(font_data), pixel_size, charset, options)
+	return font.FromBuffer(buffer.fromstring(font_data), pixel_size, charset, options)
 end
 
 local layout_text = function(
@@ -920,7 +917,7 @@ local layout_text = function(
 					local gy = math.floor(cursor_y + (glyph.yoffset or 0) * scale + 0.5)
 					local gw = math.max(1, math.floor(glyph.width * scale + 0.5))
 					local gh = math.max(1, math.floor(glyph.height * scale + 0.5))
-					local left, top, right, bottom = texture_module._DrawGlyph(
+					local left, top, right, bottom = texture_module.DrawGlyph(
 						context,
 						instance.texture,
 						glyph.x,
@@ -974,7 +971,7 @@ local layout_text = function(
 		touch_bottom
 end
 
-font.draw_text = function(
+font.DrawText = function(
 	context: Context,
 	instance: Font,
 	value: string,
@@ -993,7 +990,7 @@ font.draw_text = function(
 		return 0, 0
 	end
 
-	local viewport_x0, viewport_y0, viewport_x1, viewport_y1 = clip.viewport(context)
+	local viewport_x0, viewport_y0, viewport_x1, viewport_y1 = clip.Viewport(context)
 	local width, height, glyph_count, touch_left, touch_top, touch_right, touch_bottom =
 		layout_text(
 			instance,
@@ -1012,13 +1009,13 @@ font.draw_text = function(
 	context.stats.text_glyphs += glyph_count
 
 	if touch_right >= touch_left then
-		damage.mark_rect(context, touch_left, touch_top, touch_right, touch_bottom)
+		damage.MarkRect(context, touch_left, touch_top, touch_right, touch_bottom)
 	end
 
 	return width, height
 end
 
-font.measure_text = function(instance: Font, value: string, scale: number?): (number, number)
+font.MeasureText = function(instance: Font, value: string, scale: number?): (number, number)
 	local resolved_scale = scale or 1
 
 	assert(type(value) == "string", "MeasureText expects a string")
@@ -1029,13 +1026,299 @@ font.measure_text = function(instance: Font, value: string, scale: number?): (nu
 	return width, height
 end
 
-font.destroy = destroy
+local DEFAULT_GLYPHS = {
+	"0000000000000000", "2020202020002000", "5050000000000000", "5050f850f8505000", "2078a07028f02000",
+	"c4c81020408c0c00", "6090a040a8906800", "2020000000000000", "1020404040201000", "4020101010204000",
+	"0000a870a8000000", "000020f820000000", "0000000000002040", "0000007000000000", "0000000000002000",
+	"0004081020408000", "708898a8c8887000", "2060202020207000", "708808102040f800", "f810201008887000",
+	"10305090f8101000", "f880f00808887000", "304080f088887000", "f808102040404000", "7088887088887000",
+	"7088887808106000", "0000200000200000", "0000200000002040", "1020408040201000", "0000f800f8000000",
+	"4020100810204000", "7088081020002000", "7088b8a8b8807000", "205088f888888800", "f08888f08888f000",
+	"7088808080887000", "f08888888888f000", "f88080f08080f800", "f88080f080808000", "708880b888887000",
+	"888888f888888800", "7020202020207000", "3810101010906000", "8890a0c0a0908800", "808080808080f800",
+	"88d8a8a888888800", "88c8a8a898888800", "7088888888887000", "f08888f080808000", "70888888a8906800",
+	"f08888f0a0908800", "7088807008887000", "f820202020202000", "8888888888887000", "8888888850502000",
+	"888888a8a8a85000", "8888502050888800", "8888502020202000", "f80810204080f800", "7040404040407000",
+	"0080402010080400", "7010101010107000", "2050880000000000", "00000000000000f8", "4020000000000000",
+	"0000700878887800", "8080f0888888f000", "0000708880887000", "0808788888887800", "00007088f8807000",
+	"304040f040404000", "0000788888780870", "8080f08888888800", "2000602020207000", "1000301010109060",
+	"808090a0c0a09000", "6020202020207000", "0000d8a8a8a8a800", "0000f08888888800", "0000708888887000",
+	"0000f08888f08080", "0000788888780808", "0000b0c080808000", "000078807008f000", "4040f04040483000",
+	"0000888888887800", "0000888888502000", "00008888a8a85000", "0000885020508800", "0000888888780870",
+	"0000f8102040f800", "1020204020201000", "2020202020202020", "4020201020204000", "0040a81000000000",
+}
 
-font.New = font.new
-font.FromBuffer = font.from_buffer
-font.FromString = font.from_string
-font.DrawText = font.draw_text
-font.MeasureText = font.measure_text
+local DEFAULT_FIRST_CODEPOINT = 32
+local DEFAULT_CELL_SIZE = 8
+local DEFAULT_COLUMNS = 16
+local DEFAULT_LINE_HEIGHT = 10
+
+local default_font_cached: Font? = nil
+
+local build_default_font = function(): Font
+	local cell = DEFAULT_CELL_SIZE
+	local columns = DEFAULT_COLUMNS
+	local atlas_width = columns * cell
+	local atlas_height = math.ceil(#DEFAULT_GLYPHS / columns) * cell
+	local pixels = buffer.create(atlas_width * atlas_height * BYTES_PER_PIXEL)
+	local glyphs: GlyphMap = {}
+
+	for index, mask in DEFAULT_GLYPHS do
+		local codepoint = DEFAULT_FIRST_CODEPOINT + index - 1
+		local cell_x = ((index - 1) % columns) * cell
+		local cell_y = ((index - 1) // columns) * cell
+
+		for row = 0, cell - 1 do
+			local bits = tonumber(string.sub(mask, row * 2 + 1, row * 2 + 2), 16) or 0
+			local row_offset = (cell_y + row) * atlas_width + cell_x
+
+			for column = 0, cell - 1 do
+				if bit32.btest(bits, bit32.rshift(0x80, column)) then
+					buffer.writeu32(pixels, (row_offset + column) * BYTES_PER_PIXEL, OPAQUE_WHITE)
+				end
+			end
+		end
+
+		glyphs[codepoint] = {
+			x = cell_x + 1,
+			y = cell_y + 1,
+			width = cell,
+			height = cell,
+			xoffset = 0,
+			yoffset = 0,
+			xadvance = cell,
+		}
+	end
+
+	return font.New(texture_module.New(atlas_width, atlas_height, pixels, false), glyphs, DEFAULT_LINE_HEIGHT, {
+		spacing = 0,
+		fallback = QUESTION_MARK,
+	})
+end
+
+local default = function(): Font
+	local instance = default_font_cached
+
+	if instance == nil then
+		instance = build_default_font()
+		default_font_cached = instance
+	end
+
+	return instance
+end
+
+local build_bitmap_from_byte_glyphs = function(
+	glyph_rows: { [any]: any },
+	cell_w: number?,
+	cell_h: number?,
+	line_h: number?,
+	options: Options?
+): Font
+	local cw = math.max(1, math.floor(cell_w or DEFAULT_CELL_SIZE))
+	local ch = math.max(1, math.floor(cell_h or DEFAULT_CELL_SIZE))
+	local lh = math.max(1, math.floor(line_h or (ch + 2)))
+	local keys = {}
+	for k in glyph_rows do
+		keys[#keys + 1] = k
+	end
+	local count = math.max(1, #keys)
+	local columns = math.min(DEFAULT_COLUMNS, count)
+	local atlas_width = columns * cw
+	local atlas_height = math.ceil(count / columns) * ch
+	local pixels = buffer.create(atlas_width * atlas_height * BYTES_PER_PIXEL)
+	local glyphs: GlyphMap = {}
+
+	for index, key in keys do
+		local rows = glyph_rows[key]
+		local codepoint = if type(key) == "number" then key else utf8.codepoint(tostring(key))
+		local cell_x = ((index - 1) % columns) * cw
+		local cell_y = ((index - 1) // columns) * ch
+
+		for row = 0, ch - 1 do
+			local bits = 0
+			if type(rows) == "string" then
+				bits = tonumber(string.sub(rows, row * 2 + 1, row * 2 + 2), 16) or 0
+			elseif type(rows) == "table" then
+				bits = rows[row + 1] or 0
+			elseif type(rows) == "function" then
+				bits = rows(row + 1) or 0
+			end
+			local row_offset = (cell_y + row) * atlas_width + cell_x
+			local msb = bit32.lshift(1, cw - 1)
+			for column = 0, cw - 1 do
+				if bit32.btest(bits, bit32.rshift(msb, column)) then
+					buffer.writeu32(pixels, (row_offset + column) * BYTES_PER_PIXEL, OPAQUE_WHITE)
+				end
+			end
+		end
+
+		glyphs[codepoint] = {
+			x = cell_x + 1,
+			y = cell_y + 1,
+			width = cw,
+			height = ch,
+			xoffset = 0,
+			yoffset = 0,
+			xadvance = cw,
+		}
+	end
+
+	return font.New(texture_module.New(atlas_width, atlas_height, pixels, false), glyphs, lh, options)
+end
+
+font.FromBytes = function(
+	source: any,
+	pixel_height: number?,
+	charset_or_options: any?,
+	options_or_length: any?,
+	byte_length: number?
+): Font
+	local size = pixel_height or 16
+	local charset: string? = nil
+	local options: Options? = nil
+	local explicit_len: number? = byte_length
+
+	if type(charset_or_options) == "string" then
+		charset = charset_or_options
+		if type(options_or_length) == "table" then
+			options = options_or_length
+		elseif type(options_or_length) == "number" then
+			explicit_len = options_or_length
+		end
+	elseif type(charset_or_options) == "table" then
+		options = charset_or_options
+		if type(options_or_length) == "number" then
+			explicit_len = options_or_length
+		end
+	end
+
+	if type(source) == "buffer" then
+		return font.FromBuffer(source, size, charset, options)
+	elseif type(source) == "string" then
+		return font.FromString(source, size, charset, options)
+	elseif type(source) == "function" then
+		local temp = {}
+		local count = 0
+		local limit = explicit_len or math.huge
+		while count < limit do
+			local b = source(count + 1)
+			if b == nil then
+				break
+			end
+			count += 1
+			temp[count] = bit32.band(math.floor(b), 0xFF)
+		end
+		local data = buffer.create(count)
+		for i = 1, count do
+			buffer.writeu8(data, i - 1, temp[i])
+		end
+		return font.FromBuffer(data, size, charset, options)
+	elseif type(source) == "table" then
+		local glyph_map = source.Glyphs or source.glyphs
+		if type(glyph_map) == "table" then
+			return build_bitmap_from_byte_glyphs(
+				glyph_map,
+				source.Width or source.width or source.CellWidth or source.cell_width,
+				source.Height or source.height or source.CellHeight or source.cell_height or pixel_height,
+				source.LineHeight or source.line_height,
+				options
+			)
+		end
+
+		local reader = source.ReadByte or source.read_byte
+		if type(reader) == "function" then
+			local count = math.floor(explicit_len or source.Length or source.length or 0)
+			if count > 0 then
+				local data = buffer.create(count)
+				for i = 1, count do
+					local b = reader(source, i) or 0
+					buffer.writeu8(data, i - 1, bit32.band(math.floor(b), 0xFF))
+				end
+				return font.FromBuffer(data, size, charset, options)
+			else
+				local temp = {}
+				local idx = 0
+				while true do
+					local b = reader(source, idx + 1)
+					if b == nil then
+						break
+					end
+					idx += 1
+					temp[idx] = bit32.band(math.floor(b), 0xFF)
+				end
+				local data = buffer.create(idx)
+				for i = 1, idx do
+					buffer.writeu8(data, i - 1, temp[i])
+				end
+				return font.FromBuffer(data, size, charset, options)
+			end
+		end
+
+		local array = source.bytes or source.Bytes or source.data or source.Data or source
+		if type(array) == "buffer" or type(array) == "string" or type(array) == "function" then
+			return font.FromBytes(array, size, charset, options, explicit_len)
+		end
+		assert(type(array) == "table", "Font.FromBytes expects a byte array, reader, buffer, or string")
+		local first_val = array[1]
+		if type(first_val) == "string" or type(first_val) == "table" then
+			local ascii_glyphs = {}
+			local base_cp = source.FirstCodepoint or source.first_codepoint or DEFAULT_FIRST_CODEPOINT
+			for idx, mask in array do
+				ascii_glyphs[base_cp + idx - 1] = mask
+			end
+			return build_bitmap_from_byte_glyphs(
+				ascii_glyphs,
+				source.Width or source.width,
+				source.Height or source.height or pixel_height,
+				source.LineHeight or source.line_height,
+				options
+			)
+		end
+		local count = math.floor(explicit_len or #array)
+		local data = buffer.create(count)
+		for i = 1, count do
+			buffer.writeu8(data, i - 1, bit32.band(math.floor(array[i] or 0), 0xFF))
+		end
+		return font.FromBuffer(data, size, charset, options)
+	end
+
+	error("Font.FromBytes expects a byte table, reader function, buffer, or string", 0)
+end
+
+font.FromModule = function(
+	module_source: any,
+	pixel_height: number?,
+	charset_or_options: any?,
+	options_or_length: any?,
+	byte_length: number?
+): Font
+	local payload = module_source
+	local source_type = typeof(module_source)
+
+	if source_type == "Instance" or (type(module_source) == "table" and rawget(module_source, "ClassName") == "ModuleScript") then
+		payload = (require :: any)(module_source)
+	end
+
+	return font.FromBytes(payload, pixel_height, charset_or_options, options_or_length, byte_length)
+end
+
+font_methods.MeasureText = function(self: Font, value: string, scale: number?): (number, number)
+	return font.MeasureText(self, value, scale)
+end
+
+font_methods.DrawText = function(
+	self: Font,
+	context: Context,
+	value: string,
+	x: number,
+	y: number,
+	color32: number?,
+	scale: number?
+): (number, number)
+	return font.DrawText(context, self, value, x, y, color32, scale)
+end
+
+font.Default = default
 font.Destroy = destroy
 
 return font

@@ -1,27 +1,16 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
-local Platform = require("./platform")
+local types = require("./types")
+local platform = require("./platform")
 
-export type Task = Types.Task
-export type Scheduler = Types.Scheduler
-export type Options = Types.SchedulerOptions
-export type Stats = Types.SchedulerStats
+export type Task = types.Task
+export type Scheduler = types.Scheduler
+export type Options = types.SchedulerOptions
+export type Stats = types.SchedulerStats
 
-type InternalTask = Types.Task & {
+type InternalTask = types.Task & {
 	owner: InternalScheduler,
 	callback: (...any) -> ...any,
 	arguments: { [number]: any, n: number },
@@ -36,7 +25,7 @@ type Queue = {
 	tail: number,
 }
 
-type InternalScheduler = Types.Scheduler & {
+type InternalScheduler = types.Scheduler & {
 	queues: { Queue },
 	deadline_tasks: { InternalTask },
 	running: boolean,
@@ -196,7 +185,7 @@ local task_methods = {
 }
 
 local terminate = function(thread: thread): ()
-	local task_library = Platform.task
+	local task_library = platform.task
 	local cancel = task_library.cancel
 
 	if cancel ~= nil then
@@ -335,7 +324,7 @@ local submit = function(
 		arguments = arguments,
 		thread = nil,
 		token = 0,
-		state = "pending" :: Types.TaskState,
+		state = "pending" :: types.TaskState,
 		priority = priority,
 		submitted_at = os.clock(),
 		started_at = nil,
@@ -420,7 +409,7 @@ local start = function(self: Types.Scheduler): ()
 	owner.running = true
 	owner.worker_generation += 1
 	local generation = owner.worker_generation
-	local task_library = Platform.task
+	local task_library = platform.task
 
 	task_library.spawn(function()
 		while owner.running and owner.worker_generation == generation do
@@ -533,15 +522,15 @@ local yield = function(): ()
 end
 
 return {
-	new = new,
-	yield = yield,
-	submit = submit,
-	submit_with_options = submit_with_options,
-	step = step,
-	start = start,
-	stop = stop,
-	clear = clear,
-	pending_count = pending_count,
-	get_stats = get_stats,
-	destroy = destroy,
+	New = new,
+	Yield = yield,
+	Submit = submit,
+	SubmitWithOptions = submit_with_options,
+	Step = step,
+	Start = start,
+	Stop = stop,
+	Clear = clear,
+	PendingCount = pending_count,
+	GetStats = get_stats,
+	Destroy = destroy,
 }

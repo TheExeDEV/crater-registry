@@ -1,14 +1,3 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
@@ -41,24 +30,80 @@ export type Tile = {
 	dmax_y: number,
 }
 
+export type CommandBuffer = {
+	_buf: buffer,
+	_count: number,
+	_capacity: number,
+	WritePixel: (self: CommandBuffer, x: number, y: number, color: PackedColor, additive: boolean?) -> (),
+	WriteRect: (self: CommandBuffer, x: number, y: number, width: number, height: number, color: PackedColor) -> (),
+	WriteLine: (
+		self: CommandBuffer,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		color: PackedColor,
+		aa: boolean?,
+		thickness: number?
+	) -> (),
+	WriteCircle: (
+		self: CommandBuffer,
+		cx: number,
+		cy: number,
+		radius: number,
+		color: PackedColor,
+		aa: boolean?
+	) -> (),
+	WriteSprite: (
+		self: CommandBuffer,
+		tex_handle: number,
+		x: number,
+		y: number,
+		tint: PackedColor?,
+		scale: number?,
+		additive: boolean?
+	) -> (),
+	WriteTriangleGradient: (
+		self: CommandBuffer,
+		x1: number,
+		y1: number,
+		c1: PackedColor,
+		x2: number,
+		y2: number,
+		c2: PackedColor,
+		x3: number,
+		y3: number,
+		c3: PackedColor
+	) -> (),
+	GetCount: (self: CommandBuffer) -> number,
+	Reset: (self: CommandBuffer) -> (),
+}
+
 export type Context = {
 	res_x: number,
 	res_y: number,
 	tile_size: number,
 	size_x: number,
 	size_y: number,
+	Width: number,
+	Height: number,
+	TileSize: number,
+	GridColumns: number,
+	GridRows: number,
 	parent: any,
 	reference: any,
 	pixel_buffer: buffer,
+	_pixels: buffer,
 	tiles: { [number]: Tile },
 	auto_clip: boolean,
 	state: ViewState,
 	async: any,
 	pipeline: any,
 	stats: any,
+	_stats: any,
 	_destroyed: boolean,
 	_owns_resources: boolean,
-	_clear_color_applied: number,
+	_clear_color_applied: any,
 	_clear_frame_exposed: boolean,
 	_col_tile: { [number]: number },
 	_col_local: { [number]: number },
@@ -74,16 +119,21 @@ export type Context = {
 	_upload_cancel: ((context: any) -> ())?,
 	_pending_uploads: number,
 	_tile_generations: { [number]: number },
-	_dirty_tiles: { [number]: boolean },
-	_dirty_list: { number },
+	_dirty_tiles: { [number]: any },
+	_dirty_list: { any },
 	_upload_batch_active: boolean,
 	_texture_columns: { [number]: number },
 	_texture_columns_capacity: number,
 	_coverage: buffer?,
 	_aa_min: { [number]: number },
 	_aa_max: { [number]: number },
-	_aa_touched: { number },
 	_brush: { [number]: any },
+	_bindless_textures: { Texture },
+	_bindless_texture_ids: { [Texture]: number },
+	_bindless_fonts: { Font },
+	_bindless_font_ids: { [Font]: number },
+	_bindless_shaders: { Shader },
+	_bindless_shader_ids: { [Shader]: number },
 }
 
 export type Stats = {
@@ -141,6 +191,7 @@ export type TextureDrawOptions = {
 	tint: PackedColor?,
 	opacity: number?,
 	blend: boolean?,
+	additive: boolean?,
 }
 
 export type FontOptions = {
@@ -178,6 +229,16 @@ export type Font = {
 	spacing: number,
 	fallback: number,
 	destroyed: boolean,
+	MeasureText: (self: Font, text: string, scale: number?) -> (number, number),
+	DrawText: (
+		self: Font,
+		context: any,
+		text: string,
+		x: number,
+		y: number,
+		color32: PackedColor?,
+		scale: number?
+	) -> (number, number),
 	Destroy: (self: Font) -> (),
 }
 
@@ -284,10 +345,11 @@ export type Bloom = {
 	BeginFrame: (self: Bloom, clear_color: PackedColor?) -> (),
 	EndFrame: (self: Bloom, use_async: boolean?) -> (),
 	Clear: (self: Bloom, color32: PackedColor?) -> (),
+	Fade: (self: Bloom, keep_ratio: number) -> (),
 	SetClearColor: (self: Bloom, color32: PackedColor) -> (),
 	Update: (self: Bloom) -> (),
 	UpdateAsync: (self: Bloom, budget: number?) -> (),
-	Resize: (self: Bloom, resolution: Vector2) -> (),
+	Resize: (self: Bloom, resolution: Vector2 | number, height: number?) -> (),
 	SetViewport: (self: Bloom, x: number, y: number, width: number, height: number) -> (),
 	ResetViewport: (self: Bloom) -> (),
 	MarkDirty: (self: Bloom, x0: number, y0: number, x1: number, y1: number) -> (),
@@ -300,7 +362,16 @@ export type Bloom = {
 	DrawPixelUnsafe: (self: Bloom, x: number, y: number, color32: PackedColor) -> (),
 	ReadPixel: (self: Bloom, x: number, y: number) -> PackedColor,
 	ReadPixelUnsafe: (self: Bloom, x: number, y: number) -> PackedColor,
-	DrawLine: (self: Bloom, x0: number, y0: number, x1: number, y1: number, color32: PackedColor) -> (),
+	DrawLine: (
+		self: Bloom,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		color32: PackedColor,
+		aa: boolean?,
+		thickness: number?
+	) -> (),
 	DrawLineAA: (
 		self: Bloom,
 		x0: number,
@@ -313,6 +384,7 @@ export type Bloom = {
 	DrawHorizontalLine: (self: Bloom, x0: number, y: number, x1: number, color32: PackedColor) -> (),
 	DrawVerticalLine: (self: Bloom, x: number, y0: number, y1: number, color32: PackedColor) -> (),
 	DrawRectangle: (self: Bloom, x0: number, y0: number, x1: number, y1: number, color32: PackedColor) -> (),
+	DrawRect: (self: Bloom, x: number, y: number, width: number, height: number, color32: PackedColor) -> (),
 	DrawTriangle: (
 		self: Bloom,
 		x0: number,
@@ -323,6 +395,28 @@ export type Bloom = {
 		y2: number,
 		color32: PackedColor
 	) -> (),
+	DrawTriangleGradient: (
+		self: Bloom,
+		x1: number,
+		y1: number,
+		c1: PackedColor,
+		x2: number,
+		y2: number,
+		c2: PackedColor,
+		x3: number,
+		y3: number,
+		c3: PackedColor
+	) -> (),
+	DrawPolygon: (self: Bloom, points: { number }, color32: PackedColor) -> (),
+	DrawCircle: (
+		self: Bloom,
+		cx: number,
+		cy: number,
+		radius: number,
+		color32: PackedColor,
+		aa: boolean?
+	) -> (),
+	DrawCircleAA: (self: Bloom, cx: number, cy: number, radius: number, color32: PackedColor) -> (),
 	DrawTexture: (
 		self: Bloom,
 		texture: Texture,
@@ -341,15 +435,89 @@ export type Bloom = {
 		color32: PackedColor?,
 		scale: number?
 	) -> (number, number),
-	ApplyShader: (
+	MeasureText: (self: Bloom, font: Font, text: string, scale: number?) -> (number, number),
+	GetDefaultFont: (self: Bloom) -> Font,
+	RegisterTexture: (self: Bloom, texture: Texture) -> number,
+	RegisterFont: (self: Bloom, font: Font) -> number,
+	RegisterShader: (self: Bloom, shader: Shader) -> number,
+	GetTextureByHandle: (self: Bloom, handle: number) -> Texture?,
+	GetFontByHandle: (self: Bloom, handle: number) -> Font?,
+	GetShaderByHandle: (self: Bloom, handle: number) -> Shader?,
+	DrawTextureBindless: (
 		self: Bloom,
-		shader: Shader,
+		tex_handle: number,
+		x: number,
+		y: number,
+		width_or_options: (number | TextureDrawOptions)?,
+		height: number?,
+		options: TextureDrawOptions?
+	) -> (),
+	DrawTextBindless: (
+		self: Bloom,
+		font_handle: number,
+		text: string,
+		x: number,
+		y: number,
+		color32: PackedColor?,
+		scale: number?
+	) -> (number, number),
+	ApplyShaderBindless: (
+		self: Bloom,
+		shader_handle: number,
+		x0: number?,
+		y0: number?,
+		x1: number?,
+		y1: number?,
+		uniforms: UniformMap?
+	) -> number,
+	CreateCommandBuffer: (self: Bloom, initial_capacity: number?) -> CommandBuffer,
+	ExecuteCommands: (self: Bloom, cmd_buffer: CommandBuffer) -> (),
+	GetCommandBuffer: (self: Bloom) -> CommandBuffer,
+	QueuePixel: (self: Bloom, x: number, y: number, color32: PackedColor, additive: boolean?) -> (),
+	QueueRect: (self: Bloom, x: number, y: number, width: number, height: number, color32: PackedColor) -> (),
+	QueueLine: (
+		self: Bloom,
 		x0: number,
 		y0: number,
 		x1: number,
 		y1: number,
+		color32: PackedColor,
+		aa: boolean?,
+		thickness: number?
+	) -> (),
+	QueueCircle: (self: Bloom, cx: number, cy: number, radius: number, color32: PackedColor, aa: boolean?) -> (),
+	QueueSprite: (
+		self: Bloom,
+		tex_handle: number,
+		x: number,
+		y: number,
+		tint: PackedColor?,
+		scale: number?,
+		additive: boolean?
+	) -> (),
+	QueueTriangleGradient: (
+		self: Bloom,
+		x1: number,
+		y1: number,
+		c1: PackedColor,
+		x2: number,
+		y2: number,
+		c2: PackedColor,
+		x3: number,
+		y3: number,
+		c3: PackedColor
+	) -> (),
+	FlushCommands: (self: Bloom) -> (),
+	ApplyShader: (
+		self: Bloom,
+		shader: Shader,
+		x0: (number | UniformMap)?,
+		y0: number?,
+		x1: number?,
+		y1: number?,
 		uniforms: UniformMap?
 	) -> number,
+	RunShader: (self: Bloom, shader: Shader, uniforms: UniformMap?) -> number,
 	EachPixel: (
 		self: Bloom,
 		callback: PixelCallback?,

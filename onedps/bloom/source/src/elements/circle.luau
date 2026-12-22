@@ -1,25 +1,14 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("../types")
-local Clip = require("../clip")
-local Color4 = require("../color4")
-local Damage = require("../damage")
-local Row = require("../row")
+local types = require("../types")
+local clip = require("../clip")
+local color4 = require("../color4")
+local damage = require("../damage")
+local row = require("../row")
 
-type Context = Types.Context
+type Context = types.Context
 
 local circle = {}
 
@@ -28,12 +17,16 @@ local ceil = math.ceil
 local sqrt = math.sqrt
 local max = math.max
 local min = math.min
+local extract = bit32.extract
+local copy = buffer.copy
+local writeu32 = buffer.writeu32
+local readu32 = buffer.readu32
 
 local mark = function(context: Context, min_x: number, min_y: number, max_x: number, max_y: number): ()
-	Damage.mark_rect(context, min_x, min_y, max_x, max_y)
+	damage.MarkRect(context, min_x, min_y, max_x, max_y)
 end
 
-circle.draw = function(context: Context, center_x: number, center_y: number, radius: number, color: number): ()
+circle.Draw = function(context: Context, center_x: number, center_y: number, radius: number, color: number): ()
 	if radius < 0 then
 		return
 	end
@@ -41,7 +34,7 @@ circle.draw = function(context: Context, center_x: number, center_y: number, rad
 	local cx = floor(center_x + 0.5)
 	local cy = floor(center_y + 0.5)
 	local r = floor(radius + 0.5)
-	local view_x0, view_y0, view_x1, view_y1 = Clip.viewport(context)
+	local view_x0, view_y0, view_x1, view_y1 = clip.Viewport(context)
 	local top = max(view_y0, cy - r)
 	local bottom = min(view_y1, cy + r)
 	local min_x = context.res_x
@@ -57,7 +50,7 @@ circle.draw = function(context: Context, center_x: number, center_y: number, rad
 
 		if left <= right then
 			local width = right - left + 1
-			buffer.copy(context.pixel_buffer, ((y - 1) * context.res_x + left - 1) * 4, Row.get(context, width, color), 0, width * 4)
+			copy(context.pixel_buffer, ((y - 1) * context.res_x + left - 1) * 4, row.Get(context, width, color), 0, width * 4)
 			min_x = min(min_x, left)
 			max_x = max(max_x, right)
 			min_y = min(min_y, y)
@@ -70,14 +63,14 @@ circle.draw = function(context: Context, center_x: number, center_y: number, rad
 	end
 end
 
-circle.draw_aa = function(context: Context, center_x: number, center_y: number, radius: number, color: number): ()
-	local base_alpha = bit32.extract(color, 24, 8)
+circle.DrawAA = function(context: Context, center_x: number, center_y: number, radius: number, color: number): ()
+	local base_alpha = extract(color, 24, 8)
 
 	if radius < 0 or base_alpha == 0 then
 		return
 	end
 
-	local view_x0, view_y0, view_x1, view_y1 = Clip.viewport(context)
+	local view_x0, view_y0, view_x1, view_y1 = clip.Viewport(context)
 	local left = max(view_x0, floor(center_x - radius - 0.5))
 	local top = max(view_y0, floor(center_y - radius - 0.5))
 	local right = min(view_x1, ceil(center_x + radius + 0.5))
@@ -109,12 +102,12 @@ circle.draw_aa = function(context: Context, center_x: number, center_y: number, 
 					local offset = (row_offset + x - 1) * 4
 
 					if alpha == 255 then
-						buffer.writeu32(pixels, offset, color)
+						writeu32(pixels, offset, color)
 					else
-						buffer.writeu32(
+						writeu32(
 							pixels,
 							offset,
-							Color4.blend_over(Color4.set_a(color, alpha), buffer.readu32(pixels, offset))
+							color4.BlendOver(color4.SetA(color, alpha), readu32(pixels, offset))
 						)
 					end
 
@@ -145,10 +138,10 @@ circle.draw_aa = function(context: Context, center_x: number, center_y: number, 
 
 					if interior_left <= interior_right then
 						local width = interior_right - interior_left + 1
-						buffer.copy(
+						copy(
 							pixels,
 							(row_offset + interior_left - 1) * 4,
-							Row.get(context, width, color),
+							row.Get(context, width, color),
 							0,
 							width * 4
 						)
@@ -198,8 +191,8 @@ circle.draw_aa = function(context: Context, center_x: number, center_y: number, 
 
 				if alpha > 0 then
 					local offset = (row_offset + x - 1) * 4
-					local destination = buffer.readu32(pixels, offset)
-					buffer.writeu32(pixels, offset, Color4.blend_over(Color4.set_a(color, alpha), destination))
+					local destination = readu32(pixels, offset)
+					writeu32(pixels, offset, color4.BlendOver(color4.SetA(color, alpha), destination))
 					min_x = min(min_x, x)
 					max_x = max(max_x, x)
 					min_y = min(min_y, y)

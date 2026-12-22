@@ -1,31 +1,21 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("./types")
-local Color4 = require("./color4")
-local Damage = require("./damage")
-local Row = require("./row")
-local Support = require("./support")
-local Async = require("./async")
-local Pipeline = require("./pipeline")
-local Platform = require("./platform")
+local types = require("./types")
+local color4 = require("./color4")
+local damage = require("./damage")
+local row = require("./row")
+local support = require("./support")
+local async = require("./async")
+local pipeline = require("./pipeline")
+local platform = require("./platform")
+local clip = require("./clip")
 
-type Context = Types.Context
-type Tile = Types.Tile
-type Options = Types.Options
-type ViewState = Types.ViewState
+type Context = types.Context
+type Tile = types.Tile
+type Options = types.Options
+type ViewState = types.ViewState
 
 type Layout = {
 	base_x_scale: number,
@@ -118,7 +108,7 @@ local resolve_tile_size = function(res_x: number, res_y: number, requested: numb
 end
 
 local create_editable = function(width: number, height: number): any
-	local editable = Platform.create_editable_image(width, height)
+	local editable = platform.CreateEditableImage(width, height)
 
 	if editable == nil then
 		error(`Bloom: EditableImage memory budget is exhausted ({width}x{height} tile)`, 0)
@@ -156,13 +146,13 @@ local tile_layout = function(layout: Layout, x: number, y: number, width: number
 	local w = width * layout.inv_res_x
 	local h = height * layout.inv_res_y
 
-	local tile_position = Platform.udim2(
+	local tile_position = platform.Udim2(
 		layout.base_x_scale + u * layout.size_x_scale,
 		layout.base_x_offset + u * layout.size_x_offset,
 		layout.base_y_scale + v * layout.size_y_scale,
 		layout.base_y_offset + v * layout.size_y_offset
 	)
-	local tile_size = Platform.udim2(
+	local tile_size = platform.Udim2(
 		layout.size_x_scale * w,
 		layout.size_x_offset * w,
 		layout.size_y_scale * h,
@@ -190,10 +180,10 @@ local clone_label = function(
 	local position, size = tile_layout(layout, x, y, width, height)
 	local image = reference:Clone()
 
-	image.AnchorPoint = Platform.vector2(0, 0)
+	image.AnchorPoint = platform.Vector2(0, 0)
 	image.Position = position
 	image.Size = size
-	image.ImageContent = Platform.content_from_object(editable)
+	image.ImageContent = platform.ContentFromObject(editable)
 	image.Visible = true
 	image.Parent = context.parent
 
@@ -323,9 +313,12 @@ local new_context = function(
 	pixel_buffer: buffer?
 ): Context
 	local state: ViewState = {
-		clear_color = options.clear_color or Color4.Zero,
+		clear_color = options.clear_color or color4.Zero,
 		viewport = full_viewport(res_x, res_y),
 	}
+
+	local buf = pixel_buffer or buffer.create(res_x * res_y * BYTES_PER_PIXEL)
+	local stats = new_stats()
 
 	return {
 		res_x = res_x,
@@ -333,18 +326,25 @@ local new_context = function(
 		tile_size = tile_size,
 		size_x = 0,
 		size_y = 0,
+		Width = res_x,
+		Height = res_y,
+		TileSize = tile_size,
+		GridColumns = 0,
+		GridRows = 0,
 		parent = nil,
 		reference = nil,
-		pixel_buffer = pixel_buffer or buffer.create(res_x * res_y * BYTES_PER_PIXEL),
+		pixel_buffer = buf,
+		_pixels = buf,
 		tiles = {},
 		auto_clip = options.auto_clip ~= false,
 		state = state,
-		async = Async.new(options.async_budget, options.scheduler_options),
-		pipeline = Pipeline.new(),
-		stats = new_stats(),
+		async = async.New(options.async_budget, options.scheduler_options),
+		pipeline = pipeline.New(),
+		stats = stats,
+		_stats = stats,
 		_destroyed = false,
 		_owns_resources = true,
-		_clear_color_applied = Color4.Zero,
+		_clear_color_applied = color4.Zero,
 		_clear_frame_exposed = false,
 		_col_tile = {},
 		_col_local = {},
@@ -368,8 +368,13 @@ local new_context = function(
 		_coverage = nil,
 		_aa_min = {},
 		_aa_max = {},
-		_aa_touched = {},
 		_brush = {},
+		_bindless_textures = {},
+		_bindless_texture_ids = {},
+		_bindless_fonts = {},
+		_bindless_font_ids = {},
+		_bindless_shaders = {},
+		_bindless_shader_ids = {},
 	}
 end
 
@@ -379,12 +384,17 @@ local commit = function(context: Context, resources: Resources): ()
 	context.tile_size = resources.tile_size
 	context.size_x = resources.size_x
 	context.size_y = resources.size_y
+	context.Width = resources.res_x
+	context.Height = resources.res_y
+	context.TileSize = resources.tile_size
+	context.GridColumns = resources.size_x
+	context.GridRows = resources.size_y
 	context.tiles = resources.tiles
 	context._col_tile = resources._col_tile
 	context._col_local = resources._col_local
 	context._row_base = resources._row_base
 	context._row_local = resources._row_local
-	context._clear_color_applied = Color4.Zero
+	context._clear_color_applied = color4.Zero
 	context._clear_frame_exposed = false
 	table.clear(context._dirty_tiles)
 	table.clear(context._dirty_list)
@@ -438,20 +448,41 @@ local release_tiles = function(context: Context): ()
 	context._coverage = nil
 	table.clear(context._aa_min)
 	table.clear(context._aa_max)
-	table.clear(context._aa_touched)
 end
 
 local create = function(resolution: any, parent: any, reference: any, options: Options?): Context
-	local settings: Options = options or {}
-	local res_x, res_y = validate_resolution(resolution, "Bloom.Create")
+	local settings: Options
+	local actual_resolution: any
+	local actual_parent: any = parent
+	local actual_reference: any = reference
 
-	Support.assert_supported()
+	if type(resolution) == "number" and type(parent) == "number" then
+		actual_resolution = { X = resolution, Y = parent }
+		if type(reference) == "number" then
+			settings = (options or {}) :: Options
+			settings = table.clone(settings)
+			settings.tile_size = reference
+		elseif type(reference) == "table" then
+			settings = reference :: Options
+		else
+			settings = (options or {}) :: Options
+		end
+		actual_parent = (settings :: any).parent or (settings :: any).Parent
+		actual_reference = (settings :: any).reference
+	else
+		settings = options or {}
+		actual_resolution = resolution
+	end
+
+	local res_x, res_y = validate_resolution(actual_resolution, "Bloom.Create")
+
+	support.AssertSupported()
 
 	local tile_size = resolve_tile_size(res_x, res_y, settings.tile_size or MAX_TILE_SIZE, "Bloom.Create")
 	local context = new_context(res_x, res_y, tile_size, settings)
 
-	context.parent = parent
-	context.reference = reference
+	context.parent = actual_parent
+	context.reference = actual_reference
 
 	local ok, resources = pcall(build_tiles, context)
 
@@ -477,7 +508,7 @@ local from_editable = function(editable: any): Context
 		error("Bloom.FromEditableImage supports images up to 1024x1024", 0)
 	end
 
-	local pixels = editable:ReadPixelsBuffer(Platform.vector2(0, 0), size)
+	local pixels = editable:ReadPixelsBuffer(platform.Vector2(0, 0), size)
 
 	if pixels == nil then
 		error("Bloom.FromEditableImage could not read the EditableImage pixels", 0)
@@ -522,7 +553,7 @@ local clear = function(context: Context, color32: number?): ()
 	local color = color32 or context.state.clear_color
 
 	if context._clear_color_applied == color and not context._clear_frame_exposed then
-		Damage.mark_all(context)
+		damage.MarkAll(context)
 		return
 	end
 
@@ -532,7 +563,7 @@ local clear = function(context: Context, color32: number?): ()
 	if color == 0 then
 		buffer.fill(pixels, 0, 0, stride * context.res_y)
 	else
-		local row_buffer = Row.get(context, context.res_x, color)
+		local row_buffer = row.Get(context, context.res_x, color)
 
 		for row = 0, context.res_y - 1 do
 			buffer.copy(pixels, row * stride, row_buffer, 0, stride)
@@ -540,7 +571,106 @@ local clear = function(context: Context, color32: number?): ()
 	end
 
 	context._clear_color_applied = color
-	Damage.mark_all(context)
+	damage.MarkAll(context)
+end
+
+local fade = function(context: Context, factor: number, tint: number?): ()
+	if context._destroyed then
+		return
+	end
+
+	local clamped = math.clamp(factor, 0, 1)
+	local x0, y0, x1, y1 = clip.Viewport(context)
+	if x1 < x0 or y1 < y0 then
+		return
+	end
+
+	local mul = math.floor(clamped * 256 + 0.5)
+	if mul == 256 and tint == nil then
+		return
+	end
+
+	local pixels = context.pixel_buffer
+	local width = context.res_x
+	local readu32 = buffer.readu32
+	local writeu32 = buffer.writeu32
+	local band = bit32.band
+	local bor = bit32.bor
+	local rshift = bit32.rshift
+	local full_width = (x0 == 1 and x1 == width)
+
+	if tint == nil then
+		if mul <= 0 then
+			if full_width then
+				local start_off = (y0 - 1) * width * 4
+				local end_off = (y1 * width - 1) * 4
+				for offset = start_off, end_off, 4 do
+					writeu32(pixels, offset, band(readu32(pixels, offset), 0xFF000000))
+				end
+			else
+				for y = y0, y1 do
+					local row_offset = (y - 1) * width
+					for x = x0, x1 do
+						local offset = (row_offset + x - 1) * 4
+						writeu32(pixels, offset, band(readu32(pixels, offset), 0xFF000000))
+					end
+				end
+			end
+		else
+			if full_width then
+				local start_off = (y0 - 1) * width * 4
+				local end_off = (y1 * width - 1) * 4
+				for offset = start_off, end_off, 4 do
+					local c = readu32(pixels, offset)
+					local rb = band(rshift(band(c, 0x00FF00FF) * mul, 8), 0x00FF00FF)
+					local g = band(rshift(band(c, 0x0000FF00) * mul, 8), 0x0000FF00)
+					writeu32(pixels, offset, bor(rb, g, band(c, 0xFF000000)))
+				end
+			else
+				for y = y0, y1 do
+					local row_offset = (y - 1) * width
+					for x = x0, x1 do
+						local offset = (row_offset + x - 1) * 4
+						local c = readu32(pixels, offset)
+						local rb = band(rshift(band(c, 0x00FF00FF) * mul, 8), 0x00FF00FF)
+						local g = band(rshift(band(c, 0x0000FF00) * mul, 8), 0x0000FF00)
+						writeu32(pixels, offset, bor(rb, g, band(c, 0xFF000000)))
+					end
+				end
+			end
+		end
+	else
+		local inv = 256 - mul
+		local tr = band(tint, 0xFF) * inv
+		local tg = band(rshift(tint, 8), 0xFF) * inv
+		local tb = band(rshift(tint, 16), 0xFF) * inv
+		local trb = tr + tb * 65536
+		local tg_shifted = tg * 256
+		if full_width then
+			local start_off = (y0 - 1) * width * 4
+			local end_off = (y1 * width - 1) * 4
+			for offset = start_off, end_off, 4 do
+				local c = readu32(pixels, offset)
+				local rb = band(rshift(band(c, 0x00FF00FF) * mul + trb, 8), 0x00FF00FF)
+				local g = band(rshift(band(c, 0x0000FF00) * mul + tg_shifted, 8), 0x0000FF00)
+				writeu32(pixels, offset, bor(rb, g, band(c, 0xFF000000)))
+			end
+		else
+			for y = y0, y1 do
+				local row_offset = (y - 1) * width
+				for x = x0, x1 do
+					local offset = (row_offset + x - 1) * 4
+					local c = readu32(pixels, offset)
+					local rb = band(rshift(band(c, 0x00FF00FF) * mul + trb, 8), 0x00FF00FF)
+					local g = band(rshift(band(c, 0x0000FF00) * mul + tg_shifted, 8), 0x0000FF00)
+					writeu32(pixels, offset, bor(rb, g, band(c, 0xFF000000)))
+				end
+			end
+		end
+	end
+
+	context._clear_color_applied = CLEAR_INVALID
+	damage.MarkRect(context, x0, y0, x1, y1)
 end
 
 local set_viewport = function(context: Context, x: number, y: number, width: number, height: number): ()
@@ -568,7 +698,7 @@ local mark_dirty = function(context: Context, x0: number, y0: number, x1: number
 		return
 	end
 
-	Damage.mark_rect(context, x0, y0, x1, y1)
+	damage.MarkRect(context, x0, y0, x1, y1)
 end
 
 local resize = function(context: Context, resolution: any): ()
@@ -592,6 +722,7 @@ local resize = function(context: Context, resolution: any): ()
 	release_tiles(context)
 
 	context.pixel_buffer = pixels
+	context._pixels = pixels
 	context.state.viewport = full_viewport(res_x, res_y)
 	commit(context, resources)
 end
@@ -610,6 +741,86 @@ local destroy = function(context: Context): ()
 	context._row_color = nil
 	context._row_width = 0
 	table.clear(context._brush)
+	table.clear(context._bindless_textures)
+	table.clear(context._bindless_texture_ids)
+	table.clear(context._bindless_fonts)
+	table.clear(context._bindless_font_ids)
+	table.clear(context._bindless_shaders)
+	table.clear(context._bindless_shader_ids)
+end
+
+local register_texture = function(context: Context, tex: any): number
+	assert(not context._destroyed, "Cannot register a Texture on a destroyed Context")
+	assert(type(tex) == "table" and not tex.destroyed, "RegisterTexture expects an active Texture")
+	local ids = context._bindless_texture_ids
+	local existing = ids[tex]
+	if existing ~= nil then
+		return existing
+	end
+	local list = context._bindless_textures
+	local handle = #list + 1
+	list[handle] = tex
+	ids[tex] = handle
+	return handle
+end
+
+local register_font = function(context: Context, font: any): number
+	assert(not context._destroyed, "Cannot register a Font on a destroyed Context")
+	assert(type(font) == "table" and not font.destroyed, "RegisterFont expects an active Font")
+	local ids = context._bindless_font_ids
+	local existing = ids[font]
+	if existing ~= nil then
+		return existing
+	end
+	local list = context._bindless_fonts
+	local handle = #list + 1
+	list[handle] = font
+	ids[font] = handle
+	return handle
+end
+
+local register_shader = function(context: Context, shader: any): number
+	assert(not context._destroyed, "Cannot register a Shader on a destroyed Context")
+	assert(type(shader) == "table", "RegisterShader expects a Shader table")
+	local ids = context._bindless_shader_ids
+	local existing = ids[shader]
+	if existing ~= nil then
+		return existing
+	end
+	local list = context._bindless_shaders
+	local handle = #list + 1
+	list[handle] = shader
+	ids[shader] = handle
+	return handle
+end
+
+local get_texture = function(context: Context, handle: number): any
+	if context._destroyed or type(handle) ~= "number" then
+		return nil
+	end
+	local tex = context._bindless_textures[math.floor(handle)]
+	if tex ~= nil and tex.destroyed then
+		return nil
+	end
+	return tex
+end
+
+local get_font = function(context: Context, handle: number): any
+	if context._destroyed or type(handle) ~= "number" then
+		return nil
+	end
+	local font = context._bindless_fonts[math.floor(handle)]
+	if font ~= nil and font.destroyed then
+		return nil
+	end
+	return font
+end
+
+local get_shader = function(context: Context, handle: number): any
+	if context._destroyed or type(handle) ~= "number" then
+		return nil
+	end
+	return context._bindless_shaders[math.floor(handle)]
 end
 
 local get_state = function(context: Context): any
@@ -645,26 +856,34 @@ local get_stats = function(context: Context): Types.Stats
 end
 
 local reset_stats = function(context: Context): ()
-	context.stats = new_stats()
+	local stats = new_stats()
+	context.stats = stats
+	context._stats = stats
 end
 
 return {
-	resolve_tile_size = resolve_tile_size,
-	layout_for = layout_for,
-	build_tiles = build_tiles,
-	create_tile = create_tile,
-	create = create,
-	from_editable = from_editable,
-	clear = clear,
-	set_viewport = set_viewport,
-	reset_viewport = reset_viewport,
-	mark_dirty = mark_dirty,
-	resize = resize,
-	destroy = destroy,
-	get_state = get_state,
-	get_buffer = get_buffer,
-	get_stats = get_stats,
-	reset_stats = reset_stats,
-	cancel_uploads = cancel_uploads,
+	ResolveTileSize = resolve_tile_size,
+	LayoutFor = layout_for,
+	BuildTiles = build_tiles,
+	CreateTile = create_tile,
+	Create = create,
+	FromEditable = from_editable,
+	Clear = clear,
+	Fade = fade,
+	SetViewport = set_viewport,
+	ResetViewport = reset_viewport,
+	MarkDirty = mark_dirty,
+	Resize = resize,
+	Destroy = destroy,
+	GetState = get_state,
+	GetBuffer = get_buffer,
+	GetStats = get_stats,
+	ResetStats = reset_stats,
+	CancelUploads = cancel_uploads,
+	RegisterTexture = register_texture,
+	RegisterFont = register_font,
+	RegisterShader = register_shader,
+	GetTexture = get_texture,
+	GetFont = get_font,
+	GetShader = get_shader,
 }
-

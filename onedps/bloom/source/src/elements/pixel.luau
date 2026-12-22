@@ -1,21 +1,10 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("../types")
+local types = require("../types")
 
-type Context = Types.Context
+type Context = types.Context
 
 local pixel = {}
 
@@ -24,7 +13,7 @@ local huge = math.huge
 local writeu32 = buffer.writeu32
 local readu32 = buffer.readu32
 
-pixel.draw = function(context: Context, x: number, y: number, color: number): ()
+pixel.Draw = function(context: Context, x: number, y: number, color: number): ()
 	if context._destroyed then
 		return
 	end
@@ -76,7 +65,7 @@ pixel.draw = function(context: Context, x: number, y: number, color: number): ()
 	end
 end
 
-pixel.draw_unsafe = function(context: Context, x: number, y: number, color: number): ()
+pixel.DrawUnsafe = function(context: Context, x: number, y: number, color: number): ()
 	if context._destroyed then
 		return
 	end
@@ -120,7 +109,7 @@ pixel.draw_unsafe = function(context: Context, x: number, y: number, color: numb
 	end
 end
 
-pixel.read = function(context: Context, x: number, y: number): number
+pixel.Read = function(context: Context, x: number, y: number): number
 	local pixel_x = floor(x)
 	local pixel_y = floor(y)
 
@@ -131,7 +120,7 @@ pixel.read = function(context: Context, x: number, y: number): number
 	return readu32(context.pixel_buffer, ((pixel_y - 1) * context.res_x + pixel_x - 1) * 4)
 end
 
-pixel.read_unsafe = function(context: Context, x: number, y: number): number
+pixel.ReadUnsafe = function(context: Context, x: number, y: number): number
 	local pixel_x = floor(x)
 	local pixel_y = floor(y)
 
@@ -139,5 +128,3 @@ pixel.read_unsafe = function(context: Context, x: number, y: number): number
 end
 
 return pixel
-
-

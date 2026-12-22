@@ -1,37 +1,42 @@
---[[
-	██████╗ ██╗      ██████╗  ██████╗ ███╗   ███╗
-	██╔══██╗██║     ██╔═══██╗██╔═══██╗████╗ ████║
-	██████╔╝██║     ██║   ██║██║   ██║██╔████╔██║
-	██╔══██╗██║     ██║   ██║██║   ██║██║╚██╔╝██║
-	██████╔╝███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║
-	╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝
-
-	Low-level graphics library for EditableImage
-]]
-
 --!native
 --!optimize 2
 --!strict
 
-local Types = require("../types")
+local types = require("../types")
 local clip = require("../clip")
 local color4 = require("../color4")
 local damage = require("../damage")
 local row = require("../row")
 
-type Context = Types.Context
+type Context = types.Context
 
 type BrushRow = {
 	y: number,
 	min_x: number,
+	count: number,
 	alphas: { number },
 	solid: boolean,
 }
 
 local line = {}
 
-local alpha_lut: { number } = table.create(256)
-local alpha_key = -1
+local floor = math.floor
+local ceil = math.ceil
+local abs = math.abs
+local sqrt = math.sqrt
+local min = math.min
+local max = math.max
+local clamp = math.clamp
+local extract = bit32.extract
+local band = bit32.band
+local copy = buffer.copy
+local fill = buffer.fill
+local create = buffer.create
+local len = buffer.len
+local readu8 = buffer.readu8
+local writeu8 = buffer.writeu8
+local readu32 = buffer.readu32
+local writeu32 = buffer.writeu32
 
 local clip_test = function(p: number, q: number, t0: number, t1: number): (boolean, number, number)
 	if p == 0 then
@@ -114,7 +119,7 @@ local build_brush = function(radius: number): { BrushRow }
 		local first_x = 0
 
 		for offset_x = -radius, radius do
-			local distance = math.sqrt(offset_x * offset_x + offset_y * offset_y)
+			local distance = sqrt(offset_x * offset_x + offset_y * offset_y)
 
 			if distance <= reach then
 				if count == 0 then
@@ -122,7 +127,7 @@ local build_brush = function(radius: number): { BrushRow }
 				end
 
 				count += 1
-				alphas[count] = math.floor(255 * math.clamp(radius + 1 - distance, 0, 1) + 0.5)
+				alphas[count] = floor(255 * clamp(radius + 1 - distance, 0, 1) + 0.5)
 			end
 		end
 
@@ -130,6 +135,7 @@ local build_brush = function(radius: number): { BrushRow }
 			brush[#brush + 1] = {
 				y = offset_y,
 				min_x = first_x,
+				count = count,
 				alphas = alphas,
 				solid = alphas[1] == 255,
 			}
@@ -139,16 +145,16 @@ local build_brush = function(radius: number): { BrushRow }
 	return brush
 end
 
-line.horizontal = function(context: Context, x0: number, y: number, x1: number, color: number): ()
-	local left, top, right, bottom = clip.viewport(context)
-	y = math.floor(y)
+line.Horizontal = function(context: Context, x0: number, y: number, x1: number, color: number): ()
+	local left, top, right, bottom = clip.Viewport(context)
+	y = floor(y)
 
 	if left > right or top > bottom or y < top or y > bottom then
 		return
 	end
 
-	local start_x = math.floor(x0)
-	local end_x = math.floor(x1)
+	local start_x = floor(x0)
+	local end_x = floor(x1)
 
 	if start_x > end_x then
 		start_x, end_x = end_x, start_x
@@ -167,26 +173,26 @@ line.horizontal = function(context: Context, x0: number, y: number, x1: number, 
 	end
 
 	local width = end_x - start_x + 1
-	buffer.copy(
+	copy(
 		context.pixel_buffer,
 		((y - 1) * context.res_x + start_x - 1) * 4,
-		row.get(context, width, color),
+		row.Get(context, width, color),
 		0,
 		width * 4
 	)
-	damage.mark_rect(context, start_x, y, end_x, y)
+	damage.MarkRect(context, start_x, y, end_x, y)
 end
 
-line.vertical = function(context: Context, x: number, y0: number, y1: number, color: number): ()
-	local left, top, right, bottom = clip.viewport(context)
-	x = math.floor(x)
+line.Vertical = function(context: Context, x: number, y0: number, y1: number, color: number): ()
+	local left, top, right, bottom = clip.Viewport(context)
+	x = floor(x)
 
 	if left > right or top > bottom or x < left or x > right then
 		return
 	end
 
-	local start_y = math.floor(y0)
-	local end_y = math.floor(y1)
+	local start_y = floor(y0)
+	local end_y = floor(y1)
 
 	if start_y > end_y then
 		start_y, end_y = end_y, start_y
@@ -209,15 +215,15 @@ line.vertical = function(context: Context, x: number, y0: number, y1: number, co
 	local stride = context.res_x * 4
 
 	for _ = start_y, end_y do
-		buffer.writeu32(pixels, offset, color)
+		writeu32(pixels, offset, color)
 		offset += stride
 	end
 
-	damage.mark_rect(context, x, start_y, x, end_y)
+	damage.MarkRect(context, x, start_y, x, end_y)
 end
 
-line.draw = function(context: Context, x0: number, y0: number, x1: number, y1: number, color: number): ()
-	local left, top, right, bottom = clip.viewport(context)
+line.Draw = function(context: Context, x0: number, y0: number, x1: number, y1: number, color: number): ()
+	local left, top, right, bottom = clip.Viewport(context)
 
 	if left > right or top > bottom then
 		return
@@ -246,16 +252,16 @@ line.draw = function(context: Context, x0: number, y0: number, x1: number, y1: n
 		end
 	end
 
-	local x, y = math.floor(clipped_x0 + 0.5), math.floor(clipped_y0 + 0.5)
-	local end_x, end_y = math.floor(clipped_x1 + 0.5), math.floor(clipped_y1 + 0.5)
+	local x, y = floor(clipped_x0 + 0.5), floor(clipped_y0 + 0.5)
+	local end_x, end_y = floor(clipped_x1 + 0.5), floor(clipped_y1 + 0.5)
 
 	if y == end_y then
-		line.horizontal(context, x, y, end_x, color)
+		line.Horizontal(context, x, y, end_x, color)
 		return
 	end
 
 	if x == end_x then
-		line.vertical(context, x, y, end_y, color)
+		line.Vertical(context, x, y, end_y, color)
 		return
 	end
 
@@ -265,15 +271,15 @@ line.draw = function(context: Context, x0: number, y0: number, x1: number, y1: n
 	end
 
 	local step_y = if y < end_y then 1 else -1
-	local dx, dy = math.abs(end_x - x), math.abs(end_y - y)
+	local dx, dy = abs(end_x - x), abs(end_y - y)
 	local err = dx - dy
 	local pixels = context.pixel_buffer
 	local stride = context.res_x * 4
 	local step_offset_y = step_y * stride
 	local offset = (y - 1) * stride + (x - 1) * 4
 
-	for _ = 1, math.max(dx, dy) do
-		buffer.writeu32(pixels, offset, color)
+	for _ = 1, max(dx, dy) do
+		writeu32(pixels, offset, color)
 
 		local doubled = err * 2
 
@@ -288,11 +294,11 @@ line.draw = function(context: Context, x0: number, y0: number, x1: number, y1: n
 		end
 	end
 
-	buffer.writeu32(pixels, offset, color)
-	damage.mark_rect(context, math.min(x, end_x), math.min(y, end_y), math.max(x, end_x), math.max(y, end_y))
+	writeu32(pixels, offset, color)
+	damage.MarkRect(context, min(x, end_x), min(y, end_y), max(x, end_x), max(y, end_y))
 end
 
-line.draw_aa = function(
+line.DrawAA = function(
 	context: Context,
 	x0: number,
 	y0: number,
@@ -301,19 +307,19 @@ line.draw_aa = function(
 	thickness: number,
 	color: number
 ): ()
-	local radius = math.max(0, math.floor(thickness / 2))
-	local color_alpha = bit32.extract(color, 24, 8)
+	local radius = max(0, floor(thickness / 2))
+	local color_alpha = extract(color, 24, 8)
 
 	if color_alpha == 0 then
 		return
 	end
 
 	if radius == 0 and color_alpha == 255 then
-		line.draw(context, x0, y0, x1, y1, color)
+		line.Draw(context, x0, y0, x1, y1, color)
 		return
 	end
 
-	local left, top, right, bottom = clip.viewport(context)
+	local left, top, right, bottom = clip.Viewport(context)
 
 	if left > right or top > bottom then
 		return
@@ -326,15 +332,15 @@ line.draw_aa = function(
 		return
 	end
 
-	local center_min_x = math.floor(math.min(clipped_x0, clipped_x1) + 0.5)
-	local center_max_x = math.floor(math.max(clipped_x0, clipped_x1) + 0.5)
-	local center_min_y = math.floor(math.min(clipped_y0, clipped_y1) + 0.5)
-	local center_max_y = math.floor(math.max(clipped_y0, clipped_y1) + 0.5)
+	local center_min_x = floor(min(clipped_x0, clipped_x1) + 0.5)
+	local center_max_x = floor(max(clipped_x0, clipped_x1) + 0.5)
+	local center_min_y = floor(min(clipped_y0, clipped_y1) + 0.5)
+	local center_max_y = floor(max(clipped_y0, clipped_y1) + 0.5)
 
-	local stamp_left = math.max(left, center_min_x - radius)
-	local stamp_top = math.max(top, center_min_y - radius)
-	local stamp_right = math.min(right, center_max_x + radius)
-	local stamp_bottom = math.min(bottom, center_max_y + radius)
+	local stamp_left = max(left, center_min_x - radius)
+	local stamp_top = max(top, center_min_y - radius)
+	local stamp_right = min(right, center_max_x + radius)
+	local stamp_bottom = min(bottom, center_max_y + radius)
 
 	if stamp_left > stamp_right or stamp_top > stamp_bottom then
 		return
@@ -345,10 +351,10 @@ line.draw_aa = function(
 	local area = stamp_width * stamp_height
 	local coverage = context._coverage
 
-	if coverage == nil or buffer.len(coverage) < area then
-		local previous = if coverage == nil then 0 else buffer.len(coverage)
-		local capacity = math.max(area, math.floor(previous * 1.5), 1024)
-		coverage = buffer.create(capacity)
+	if coverage == nil or len(coverage) < area then
+		local previous = if coverage == nil then 0 else len(coverage)
+		local capacity = max(area, floor(previous * 1.5), 1024)
+		coverage = create(capacity)
 		context._coverage = coverage
 	end
 
@@ -360,69 +366,171 @@ line.draw_aa = function(
 		context._brush[radius] = brush
 	end
 
-	local row_min, row_max, touched = context._aa_min, context._aa_max, context._aa_touched
+	local row_min, row_max = context._aa_min, context._aa_max
 
-	for local_row = 0, stamp_height - 1 do
-		row_min[local_row] = -1
+	for row_key = 1, stamp_height do
+		row_min[row_key] = stamp_width
+		row_max[row_key] = -1
 	end
 
-	local touched_count = 0
 	local length_x, length_y = clipped_x1 - clipped_x0, clipped_y1 - clipped_y0
 	local spacing = if radius > 1 then radius else 1
-	local steps = math.ceil(math.max(math.abs(length_x), math.abs(length_y)) / spacing)
+	local steps = ceil(max(abs(length_x), abs(length_y)) / spacing)
 	local brush_count = #brush
+	local inv_steps = if steps == 0 then 0 else 1 / steps
+	local step_dx = length_x * inv_steps
+	local step_dy = length_y * inv_steps
+	local cur_x = clipped_x0 + 0.5
+	local cur_y = clipped_y0 + 0.5
+	local fully_inside = (center_min_x - radius >= stamp_left)
+		and (center_max_x + radius <= stamp_right)
+		and (center_min_y - radius >= stamp_top)
+		and (center_max_y + radius <= stamp_bottom)
 
-	for step = 0, steps do
-		local t = if steps == 0 then 0 else step / steps
-		local center_x = math.floor(clipped_x0 + length_x * t + 0.5)
-		local center_y = math.floor(clipped_y0 + length_y * t + 0.5)
+	if fully_inside and radius == 1 then
+		for _ = 0, steps do
+			local cx = floor(cur_x) - stamp_left
+			local cy = floor(cur_y) - stamp_top
+			cur_x += step_dx
+			cur_y += step_dy
 
-		for brush_index = 1, brush_count do
-			local brush_row = brush[brush_index]
-			local py = center_y + brush_row.y
+			local lx = cx - 1
+			local rx = cx + 1
 
-			if py >= stamp_top and py <= stamp_bottom then
-				local alphas = brush_row.alphas
-				local first_px = center_x + brush_row.min_x
-				local last_px = first_px + #alphas - 1
+			local r0 = cy
+			if lx < row_min[r0] then
+				row_min[r0] = lx
+			end
+			if rx > row_max[r0] then
+				row_max[r0] = rx
+			end
+			local o0 = (cy - 1) * stamp_width + lx
+			if 149 > readu8(coverage_buffer, o0) then
+				writeu8(coverage_buffer, o0, 149)
+			end
+			writeu8(coverage_buffer, o0 + 1, 255)
+			if 149 > readu8(coverage_buffer, o0 + 2) then
+				writeu8(coverage_buffer, o0 + 2, 149)
+			end
 
-				if last_px >= stamp_left and first_px <= stamp_right then
-					local row_left = math.max(first_px, stamp_left)
-					local row_right = math.min(last_px, stamp_right)
-					local local_row = py - stamp_top
-					local left_x, right_x = row_left - stamp_left, row_right - stamp_left
+			local r1 = cy + 1
+			if lx < row_min[r1] then
+				row_min[r1] = lx
+			end
+			if rx > row_max[r1] then
+				row_max[r1] = rx
+			end
+			local o1 = o0 + stamp_width
+			writeu8(coverage_buffer, o1, 255)
+			writeu8(coverage_buffer, o1 + 1, 255)
+			writeu8(coverage_buffer, o1 + 2, 255)
 
-					if row_min[local_row] == -1 then
-						touched_count += 1
-						touched[touched_count] = local_row
-						row_min[local_row] = left_x
-						row_max[local_row] = right_x
-					else
-						if left_x < row_min[local_row] then
-							row_min[local_row] = left_x
+			local r2 = cy + 2
+			if lx < row_min[r2] then
+				row_min[r2] = lx
+			end
+			if rx > row_max[r2] then
+				row_max[r2] = rx
+			end
+			local o2 = o1 + stamp_width
+			if 149 > readu8(coverage_buffer, o2) then
+				writeu8(coverage_buffer, o2, 149)
+			end
+			writeu8(coverage_buffer, o2 + 1, 255)
+			if 149 > readu8(coverage_buffer, o2 + 2) then
+				writeu8(coverage_buffer, o2 + 2, 149)
+			end
+		end
+	elseif fully_inside then
+		for _ = 0, steps do
+			local center_x = floor(cur_x)
+			local center_y = floor(cur_y)
+			cur_x += step_dx
+			cur_y += step_dy
+
+			for brush_index = 1, brush_count do
+				local brush_row = brush[brush_index]
+				local local_row = center_y + brush_row.y - stamp_top
+				local row_key = local_row + 1
+				local left_x = center_x + brush_row.min_x - stamp_left
+				local count = brush_row.count
+				local right_x = left_x + count - 1
+
+				if left_x < row_min[row_key] then
+					row_min[row_key] = left_x
+				end
+
+				if right_x > row_max[row_key] then
+					row_max[row_key] = right_x
+				end
+
+				local coverage_offset = local_row * stamp_width + left_x
+
+				if brush_row.solid then
+					fill(coverage_buffer, coverage_offset, 255, count)
+				else
+					local alphas = brush_row.alphas
+
+					for sample = 1, count do
+						local alpha = alphas[sample]
+
+						if alpha > readu8(coverage_buffer, coverage_offset) then
+							writeu8(coverage_buffer, coverage_offset, alpha)
 						end
 
-						if right_x > row_max[local_row] then
-							row_max[local_row] = right_x
-						end
+						coverage_offset += 1
 					end
+				end
+			end
+		end
+	else
+		for _ = 0, steps do
+			local center_x = floor(cur_x)
+			local center_y = floor(cur_y)
+			cur_x += step_dx
+			cur_y += step_dy
 
-					local coverage_offset = local_row * stamp_width + left_x
+			for brush_index = 1, brush_count do
+				local brush_row = brush[brush_index]
+				local py = center_y + brush_row.y
 
-					if brush_row.solid then
-						buffer.fill(coverage_buffer, coverage_offset, 255, right_x - left_x + 1)
-					else
-						local sample = row_left - first_px + 1
+				if py >= stamp_top and py <= stamp_bottom then
+					local first_px = center_x + brush_row.min_x
+					local last_px = first_px + brush_row.count - 1
 
-						for _ = left_x, right_x do
-							local alpha = alphas[sample]
+					if last_px >= stamp_left and first_px <= stamp_right then
+						local row_left = max(first_px, stamp_left)
+						local row_right = min(last_px, stamp_right)
+						local local_row = py - stamp_top
+						local row_key = local_row + 1
+						local left_x, right_x = row_left - stamp_left, row_right - stamp_left
 
-							if alpha > buffer.readu8(coverage_buffer, coverage_offset) then
-								buffer.writeu8(coverage_buffer, coverage_offset, alpha)
+						if left_x < row_min[row_key] then
+							row_min[row_key] = left_x
+						end
+
+						if right_x > row_max[row_key] then
+							row_max[row_key] = right_x
+						end
+
+						local coverage_offset = local_row * stamp_width + left_x
+
+						if brush_row.solid then
+							fill(coverage_buffer, coverage_offset, 255, right_x - left_x + 1)
+						else
+							local alphas = brush_row.alphas
+							local sample = row_left - first_px + 1
+
+							for _ = left_x, right_x do
+								local alpha = alphas[sample]
+
+								if alpha > readu8(coverage_buffer, coverage_offset) then
+									writeu8(coverage_buffer, coverage_offset, alpha)
+								end
+
+								sample += 1
+								coverage_offset += 1
 							end
-
-							sample += 1
-							coverage_offset += 1
 						end
 					end
 				end
@@ -432,44 +540,55 @@ line.draw_aa = function(
 
 	local pixels = context.pixel_buffer
 	local stride = context.res_x * 4
-	local base_rgb = bit32.band(color, 0x00FFFFFF)
+	local base_rgb = band(color, 0x00FFFFFF)
+	local sr = band(color, 0xFF)
+	local sg = extract(color, 8, 8)
+	local sb = extract(color, 16, 8)
+	local opaque_color = base_rgb + 0xFF000000
 
-	if alpha_key ~= color_alpha then
-		for sample = 0, 255 do
-			alpha_lut[sample] = math.floor(sample * color_alpha / 255 + 0.5)
-		end
+	for local_row = 0, stamp_height - 1 do
+		local row_key = local_row + 1
+		local first_x, last_x = row_min[row_key], row_max[row_key]
 
-		alpha_key = color_alpha
-	end
+		if first_x <= last_x then
+			local pixel_offset = (stamp_top + local_row - 1) * stride + (stamp_left + first_x - 1) * 4
+			local coverage_offset = local_row * stamp_width + first_x
 
-	for index = 1, touched_count do
-		local local_row = touched[index]
-		local first_x, last_x = row_min[local_row], row_max[local_row]
-		local pixel_offset = (stamp_top + local_row - 1) * stride + (stamp_left + first_x - 1) * 4
-		local coverage_offset = local_row * stamp_width + first_x
+			for _ = first_x, last_x do
+				local cov = readu8(coverage_buffer, coverage_offset)
 
-		for _ = first_x, last_x do
-			local alpha = alpha_lut[buffer.readu8(coverage_buffer, coverage_offset)]
+				if cov ~= 0 then
+					local alpha = if color_alpha == 255 then cov else (cov * color_alpha + 127) // 255
 
-			if alpha == 255 then
-				buffer.writeu32(pixels, pixel_offset, base_rgb + 0xFF000000)
-			elseif alpha ~= 0 then
-				buffer.writeu32(
-					pixels,
-					pixel_offset,
-					color4.blend_over(base_rgb + alpha * 16777216, buffer.readu32(pixels, pixel_offset))
-				)
+					if alpha == 255 then
+						writeu32(pixels, pixel_offset, opaque_color)
+					elseif alpha ~= 0 then
+						local dst = readu32(pixels, pixel_offset)
+						if dst >= 0xFF000000 then
+							local inv = 255 - alpha
+							local r = (sr * alpha + band(dst, 0xFF) * inv + 127) // 255
+							local g = (sg * alpha + extract(dst, 8, 8) * inv + 127) // 255
+							local b = (sb * alpha + extract(dst, 16, 8) * inv + 127) // 255
+							writeu32(pixels, pixel_offset, r + g * 256 + b * 65536 + 0xFF000000)
+						else
+							writeu32(
+								pixels,
+								pixel_offset,
+								color4.BlendOver(base_rgb + alpha * 16777216, dst)
+							)
+						end
+					end
+				end
+
+				pixel_offset += 4
+				coverage_offset += 1
 			end
 
-			pixel_offset += 4
-			coverage_offset += 1
+			fill(coverage_buffer, local_row * stamp_width + first_x, 0, last_x - first_x + 1)
 		end
-
-		buffer.fill(coverage_buffer, local_row * stamp_width + first_x, 0, last_x - first_x + 1)
 	end
 
-	damage.mark_rect(context, stamp_left, stamp_top, stamp_right, stamp_bottom)
+	damage.MarkRect(context, stamp_left, stamp_top, stamp_right, stamp_bottom)
 end
 
 return line
-
