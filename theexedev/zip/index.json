@@ -1,0 +1,43 @@
+{
+  "name": "theexedev/zip",
+  "versions": [
+    {
+      "version": "0.0.1",
+      "sha256": "8ac443063e8a16602c573bf8bfc9e4a77045e3e02f2a6d6a2707e137286deeb0",
+      "published_at": "2026-12-22T14:10:13.7097241+00:00",
+      "manifest": {
+        "name": "theexedev/zip",
+        "authors": [
+          "TheExe"
+        ],
+        "description": "ZIP archives, gzip and Deflate compression",
+        "license": "MIT",
+        "version": "0.0.1",
+        "keywords": [
+          "zip",
+          "gzip",
+          "compression"
+        ],
+        "registry": "crater",
+        "repository": "",
+        "publish_also_in": [],
+        "can_publish": true,
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_skid": [],
+        "skid": {
+          "type": "package"
+        },
+        "import_relative": [],
+        "relative": "",
+        "overrides": []
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- Read, write and unpack ZIP archives, gzip files and Deflate data."
+    }
+  ]
+}

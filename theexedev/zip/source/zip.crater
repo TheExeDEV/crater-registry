@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/zip"
+version = "0.0.1"
+type = "package"
+description = "ZIP archives, gzip and Deflate compression"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["zip", "gzip", "compression"]
+registry = "crater"
+publish = true

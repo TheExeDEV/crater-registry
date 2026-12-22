@@ -1,0 +1,520 @@
+import Tables
+
+private const HASH_SIZE: int = 32768
+private const LENGTH_LEAST: int = 3
+private const LENGTH_MOST: int = 258
+private const CHAIN_LIMIT: int = 64
+private const LENGTH_ENOUGH: int = 64
+private const BLOCK_TOKENS: int = 32768
+private const STORED_LIMIT: int = 65535
+private struct Token
+{
+	length: int
+	value: int
+}
+
+private struct Codes
+{
+	sizes: List<int>
+	values: List<int>
+
+	static fn from_sizes(own sizes: List<int>) -> Codes
+	{
+		var counts: [17]int
+		for size in sizes
+		{
+			counts[size] += 1
+		}
+
+		counts[0] = 0
+		var next: [17]int
+		for size in 1..=LITERAL_BITS
+		{
+			next[size + 1] = (next[size] + counts[size]) << 1
+		}
+
+		var values = List<int>()
+		for size in sizes
+		{
+			values.add(reverse_bits(next[size], size))
+			next[size] += if size > 0 { 1 } else { 0 }
+		}
+
+		return Codes(sizes: sizes, values: values)
+	}
+}
+
+private struct BitWriter
+{
+	output: List<u8>
+	buffer: u64
+	count: int
+
+	mut fn write(value: int, size: int)
+	{
+		self.buffer = self.buffer | (value as u64 << self.count as u64)
+		self.count += size
+		while self.count >= 8
+		{
+			self.output.add((self.buffer & 255) as u8)
+			self.buffer = self.buffer >> 8
+			self.count -= 8
+		}
+	}
+
+	mut fn write_code(codes: Codes, symbol: int)
+	{
+		self.write(codes.values[symbol], codes.sizes[symbol])
+	}
+
+	mut fn align()
+	{
+		if self.count > 0
+		{
+			self.write(0, 8 - self.count)
+		}
+	}
+}
+
+fn deflate_data(data: []u8) -> List<u8>
+{
+	var writer = BitWriter()
+	var tokens = List<Token>()
+	var heads = List<int>()
+	var links = List<int>()
+	heads.resize(HASH_SIZE, -1)
+	links.resize(WINDOW_SIZE, -1)
+	var position = 0
+	var block_start = 0
+	while position < data.len
+	{
+		var best = find_repeat(data, position, heads, links)
+		add_position(data, position, mut heads, mut links)
+		if best.length > 0 && best.length < LENGTH_ENOUGH && position + 1 < data.len
+		{
+			let next = find_repeat(data, position + 1, heads, links)
+			if next.length > best.length
+			{
+				best = Token(length: 0, value: 0)
+			}
+		}
+
+		if best.length == 0
+		{
+			tokens.add(Token(length: 0, value: data[position] as int))
+			position += 1
+		}
+		else
+		{
+			tokens.add(best)
+			for offset in 1..best.length
+			{
+				add_position(data, position + offset, mut heads, mut links)
+			}
+
+			position += best.length
+		}
+
+		if tokens.len >= BLOCK_TOKENS
+		{
+			write_block(mut writer, tokens, data[block_start..position], position == data.len)
+			tokens.clear()
+			block_start = position
+		}
+	}
+
+	if tokens.len > 0 || data.len == 0
+	{
+		write_block(mut writer, tokens, data[block_start..], true)
+	}
+
+	writer.align()
+	return writer.output.clone()
+}
+
+private fn get_place(data: []u8, position: int) -> int
+{
+	let value = data[position] as int << 16 | data[position + 1] as int << 8 | data[position + 2] as int
+	return (value * 2654435761 >> 17) & (HASH_SIZE - 1)
+}
+
+private fn add_position(data: []u8, position: int, mut heads: List<int>, mut links: List<int>)
+{
+	if position + LENGTH_LEAST > data.len
+	{
+		return
+	}
+
+	let place = get_place(data, position)
+	links[position & (WINDOW_SIZE - 1)] = heads[place]
+	heads[place] = position
+}
+
+private fn find_repeat(data: []u8, position: int, heads: List<int>, links: List<int>) -> Token
+{
+	var best = Token(length: 0, value: 0)
+	let most = min(data.len - position, LENGTH_MOST)
+	if most < LENGTH_LEAST
+	{
+		return best
+	}
+
+	var other = heads[get_place(data, position)]
+	for step in 0..CHAIN_LIMIT
+	{
+		if other < 0 || position - other > WINDOW_SIZE || best.length == most
+		{
+			break
+		}
+
+		if data[other + best.length] == data[position + best.length]
+		{
+			var length = 0
+			while length < most && data[other + length] == data[position + length]
+			{
+				length += 1
+			}
+
+			if length >= LENGTH_LEAST && length > best.length
+			{
+				best = Token(length: length, value: position - other)
+			}
+		}
+
+		let next = links[other & (WINDOW_SIZE - 1)]
+		if next >= other
+		{
+			break
+		}
+
+		other = next
+	}
+
+	return best
+}
+
+private fn find_base(bases: []int, value: int) -> int
+{
+	var low = 0
+	var high = bases.len - 1
+	while low < high
+	{
+		let middle = (low + high + 1) / 2
+		if bases[middle] <= value
+		{
+			low = middle
+		}
+		else
+		{
+			high = middle - 1
+		}
+	}
+
+	return low
+}
+
+private fn write_block(mut writer: BitWriter, tokens: []Token, data: []u8, is_last: bool)
+{
+	var literal_uses = List<int>()
+	var distance_uses = List<int>()
+	literal_uses.resize(286, 0)
+	distance_uses.resize(DISTANCE_COUNT, 0)
+	literal_uses[BLOCK_END] = 1
+	var extra = 0
+	for token in tokens
+	{
+		if token.length == 0
+		{
+			literal_uses[token.value] += 1
+			continue
+		}
+
+		let length_index = find_base(LENGTH_BASES[..], token.length)
+		let distance_index = find_base(DISTANCE_BASES[..], token.value)
+		literal_uses[LENGTH_FIRST + length_index] += 1
+		distance_uses[distance_index] += 1
+		extra += LENGTH_EXTRA[length_index] + DISTANCE_EXTRA[distance_index]
+	}
+
+	let literals = make_codes(literal_uses, LITERAL_BITS)
+	let distances = make_codes(distance_uses, LITERAL_BITS)
+	let fixed_literals = Codes.from_sizes(make_fixed_sizes())
+	var fixed_sizes = List<int>()
+	fixed_sizes.resize(DISTANCE_COUNT, 5)
+	let fixed_distances = Codes.from_sizes(fixed_sizes)
+	var header = BitWriter()
+	write_code_sizes(mut header, literals.sizes, distances.sizes)
+	let dynamic_size = header.output.len * 8 + header.count + extra + get_cost(literal_uses, literals) + get_cost(distance_uses, distances)
+	let fixed_size = extra + get_cost(literal_uses, fixed_literals) + get_cost(distance_uses, fixed_distances)
+	let stored_size = (data.len + (data.len / STORED_LIMIT + 1) * 5) * 8
+	if stored_size < min(dynamic_size, fixed_size)
+	{
+		write_stored(mut writer, data, is_last)
+		return
+	}
+
+	writer.write(if is_last { 1 } else { 0 }, 1)
+	if fixed_size <= dynamic_size
+	{
+		writer.write(1, 2)
+		write_tokens(mut writer, tokens, fixed_literals, fixed_distances)
+		return
+	}
+
+	writer.write(2, 2)
+	write_code_sizes(mut writer, literals.sizes, distances.sizes)
+	write_tokens(mut writer, tokens, literals, distances)
+}
+
+private fn write_stored(mut writer: BitWriter, data: []u8, is_last: bool)
+{
+	var position = 0
+	loop
+	{
+		let size = min(data.len - position, STORED_LIMIT)
+		let is_end = position + size == data.len
+		writer.write(if is_last && is_end { 1 } else { 0 }, 1)
+		writer.write(0, 2)
+		writer.align()
+		writer.write(size, 16)
+		writer.write(STORED_LIMIT - size, 16)
+		writer.output.add_all(data[position..position + size])
+		position += size
+		if is_end
+		{
+			return
+		}
+	}
+}
+
+private fn write_tokens(mut writer: BitWriter, tokens: []Token, literals: Codes, distances: Codes)
+{
+	for token in tokens
+	{
+		if token.length == 0
+		{
+			writer.write_code(literals, token.value)
+			continue
+		}
+
+		let length_index = find_base(LENGTH_BASES[..], token.length)
+		writer.write_code(literals, LENGTH_FIRST + length_index)
+		writer.write(token.length - LENGTH_BASES[length_index], LENGTH_EXTRA[length_index])
+		let distance_index = find_base(DISTANCE_BASES[..], token.value)
+		writer.write_code(distances, distance_index)
+		writer.write(token.value - DISTANCE_BASES[distance_index], DISTANCE_EXTRA[distance_index])
+	}
+
+	writer.write_code(literals, BLOCK_END)
+}
+
+private fn write_code_sizes(mut writer: BitWriter, literals: []int, distances: []int)
+{
+	var sizes = List<int>.from(literals)
+	sizes.add_all(distances)
+	var tokens = List<Token>()
+	var uses = List<int>()
+	uses.resize(LENGTH_CODE_COUNT, 0)
+	var index = 0
+	while index < sizes.len
+	{
+		let value = sizes[index]
+		var count = 1
+		while index + count < sizes.len && sizes[index + count] == value
+		{
+			count += 1
+		}
+
+		index += count
+		add_run(mut tokens, value, count)
+	}
+
+	for token in tokens
+	{
+		uses[token.value] += 1
+	}
+
+	let codes = make_codes(uses, LENGTH_CODE_BITS)
+	var last = LENGTH_CODE_COUNT - 1
+	while last > 3 && codes.sizes[LENGTH_ORDER[last]] == 0
+	{
+		last -= 1
+	}
+
+	writer.write(literals.len - LENGTH_FIRST, 5)
+	writer.write(distances.len - 1, 5)
+	writer.write(last - 3, 4)
+	for place in 0..=last
+	{
+		writer.write(codes.sizes[LENGTH_ORDER[place]], 3)
+	}
+
+	for token in tokens
+	{
+		writer.write_code(codes, token.value)
+		match token.value
+		{
+			16 => writer.write(token.length, 2)
+			17 => writer.write(token.length, 3)
+			18 => writer.write(token.length, 7)
+			else => {}
+		}
+	}
+}
+
+private fn add_run(mut tokens: List<Token>, value: int, count: int)
+{
+	var left = count
+	if value != 0
+	{
+		tokens.add(Token(length: 0, value: value))
+		left -= 1
+	}
+
+	while left > 0
+	{
+		if left < 3
+		{
+			tokens.add(Token(length: 0, value: value))
+			left -= 1
+		}
+		else if value != 0
+		{
+			let size = min(left, 6)
+			tokens.add(Token(length: size - 3, value: 16))
+			left -= size
+		}
+		else
+		{
+			let size = min(left, 138)
+			tokens.add(if size < 11 { Token(length: size - 3, value: 17) } else { Token(length: size - 11, value: 18) })
+			left -= size
+		}
+	}
+}
+
+private fn get_cost(uses: []int, codes: Codes) -> int
+{
+	var total = 0
+	for symbol, count in uses
+	{
+		total += count * codes.sizes[symbol]
+	}
+
+	return total
+}
+
+private fn make_codes(uses: []int, bit_limit: int) -> Codes
+{
+	var order = List<Token>()
+	for symbol, count in uses
+	{
+		if count > 0
+		{
+			order.add(Token(length: count, value: symbol))
+		}
+	}
+
+	for symbol in 0..uses.len
+	{
+		if order.len >= 2
+		{
+			break
+		}
+
+		if uses[symbol] == 0
+		{
+			order.add(Token(length: 1, value: symbol))
+		}
+	}
+
+	order.sort_by(fn(first, second) => first.length < second.length || (first.length == second.length && first.value < second.value))
+	var counts = count_sizes(order, bit_limit)
+	var sizes = List<int>()
+	sizes.resize(uses.len, 0)
+	var size = bit_limit
+	for item in order
+	{
+		while counts[size] == 0
+		{
+			size -= 1
+		}
+
+		sizes[item.value] = size
+		counts[size] -= 1
+	}
+
+	return Codes.from_sizes(sizes)
+}
+
+private fn count_sizes(order: []Token, bit_limit: int) -> List<int>
+{
+	let leaf_count = order.len
+	var weights = List<int>()
+	var parents = List<int>()
+	for item in order
+	{
+		weights.add(item.length)
+	}
+
+	parents.resize(leaf_count * 2 - 1, 0)
+	var leaf = 0
+	var inner = leaf_count
+	for node in leaf_count..leaf_count * 2 - 1
+	{
+		var total = 0
+		for side in 0..2
+		{
+			let is_leaf = leaf < leaf_count && (inner >= node || weights[leaf] <= weights[inner])
+			let child = if is_leaf { leaf } else { inner }
+			leaf += if is_leaf { 1 } else { 0 }
+			inner += if is_leaf { 0 } else { 1 }
+			total += weights[child]
+			parents[child] = node
+		}
+
+		weights.add(total)
+	}
+
+	var counts = List<int>()
+	var depths = List<int>()
+	counts.resize(bit_limit + 1, 0)
+	depths.resize(parents.len, 0)
+	for step in 1..parents.len
+	{
+		let node = parents.len - 1 - step
+		depths[node] = depths[parents[node]] + 1
+		if node < leaf_count
+		{
+			counts[min(depths[node], bit_limit)] += 1
+		}
+	}
+
+	limit_sizes(mut counts, bit_limit)
+	return counts
+}
+
+private fn limit_sizes(mut counts: List<int>, bit_limit: int)
+{
+	var total = 0
+	for size in 1..=bit_limit
+	{
+		total += counts[size] << (bit_limit - size)
+	}
+
+	while total > 1 << bit_limit
+	{
+		counts[bit_limit] -= 1
+		for size in bit_limit - 1..=1 step -1
+		{
+			if counts[size] > 0
+			{
+				counts[size] -= 1
+				counts[size + 1] += 2
+				break
+			}
+		}
+
+		total -= 1
+	}
+}

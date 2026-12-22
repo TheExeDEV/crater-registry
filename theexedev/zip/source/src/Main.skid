@@ -1,0 +1,765 @@
+import Std.Files
+import Std.Time
+import Deflate
+import Inflate
+
+private const LOCAL_MARK: int = 0x04034B50
+private const ENTRY_MARK: int = 0x02014B50
+private const END_MARK: int = 0x06054B50
+private const LOCAL_SIZE: int = 30
+private const ENTRY_SIZE: int = 46
+private const END_SIZE: int = 22
+private const COMMENT_LIMIT: int = 65535
+private const NUMBER_LIMIT: int = 0xFFFFFFFF
+private const COUNT_LIMIT: int = 0xFFFF
+private const FLAG_ENCRYPTED: int = 1
+private const FLAG_UTF8: int = 0x800
+private const METHOD_STORED: int = 0
+private const METHOD_DEFLATE: int = 8
+private const VERSION: int = 20
+private const DIRECTORY_ATTRIBUTE: int = 16
+private const OLD_CODE_PAGE: u32 = 437
+private const FORBIDDEN_IN_NAMES: str = "<>:\"|?*"
+private const DEVICE_NAMES: [6]str = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+private const GZIP_HEADER: [10]u8 = [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 255]
+private const GZIP_CHECK: u8 = 2
+private const GZIP_EXTRA: u8 = 4
+private const GZIP_NAME: u8 = 8
+private const GZIP_COMMENT: u8 = 16
+private const GZIP_UNKNOWN: u8 = 0xE0
+private const CHECK_POLYNOMIAL: u32 = 0xEDB88320
+private const DEFAULT_LIMIT: int = 1073741824
+
+private extern "kernel32.dll"
+{
+	fn MultiByteToWideChar(page: u32, flags: u32, text: *u8, size: i32, output: *u16, capacity: i32) -> i32
+	fn FindFirstFileW(path: *u16, data: *FoundFile) -> *void
+	fn FindNextFileW(search: *void, data: *FoundFile) -> i32
+	fn FindClose(search: *void) -> i32
+}
+
+private struct FoundFile
+{
+	attributes: u32
+	times: [6]u32
+	sizes: [2]u32
+	reserved: [2]u32
+	name: [260]u16
+	short_name: [14]u16
+}
+
+struct ZipEntry
+{
+	name: String
+	size: int
+	packed_size: int
+	is_directory: bool
+	check_sum: int
+	method: int
+	flags: int
+	position: int
+}
+
+struct ZipArchive
+{
+	entries: List<ZipEntry>
+	private data: List<u8>
+
+	static fn open(path: str) -> Result<ZipArchive, Error>
+	{
+		let data = read_bytes(path)?
+		return ZipArchive.from(data)
+	}
+
+	static fn from(own data: List<u8>) -> Result<ZipArchive, Error>
+	{
+		var archive = ZipArchive(entries: List<ZipEntry>(), data: data)
+		let end = find_end(archive.data)
+		if end < 0
+		{
+			return Err(Error.from("this is not a ZIP archive"))
+		}
+
+		let count = read_number(archive.data, end + 10, 2)
+		var position = read_number(archive.data, end + 16, 4)
+		if count == COUNT_LIMIT || position == NUMBER_LIMIT
+		{
+			return Err(Error.from("ZIP64 archives are not supported"))
+		}
+
+		for index in 0..count
+		{
+			position = archive.read_entry(position)?
+		}
+
+		return Ok(archive)
+	}
+
+	fn find(name: str) -> *ZipEntry
+	{
+		for index in 0..self.entries.len
+		{
+			if self.entries[index].name == name
+			{
+				return &self.entries[index]
+			}
+		}
+
+		return null
+	}
+
+	fn read(name: str) -> Result<List<u8>, Error>
+	{
+		let entry = self.find(name)
+		if entry == null
+		{
+			return Err(Error.from("there is no '{name}' in the archive"))
+		}
+
+		return self.read_data(entry)
+	}
+
+	fn extract_to(directory: str, limit: int = DEFAULT_LIMIT) -> Result<int, Error>
+	{
+		var total = 0
+		for entry in self.entries
+		{
+			if !is_safe_name(entry.name)
+			{
+				return Err(Error.from("'{entry.name}' is not a safe file name"))
+			}
+
+			total += entry.size
+			if total > limit
+			{
+				return Err(Error.from("the unpacked files are larger than {limit} bytes"))
+			}
+		}
+
+		var count = 0
+		for index in 0..self.entries.len
+		{
+			let entry = &self.entries[index]
+			let path = "{directory}/{entry.name}"
+			if entry.is_directory
+			{
+				create_directories(path)
+				continue
+			}
+
+			let content = self.read_data(entry)?
+			create_directories(path[..path.find_last("/")])
+			let file = File.create(path)?
+			if !file.write(content)
+			{
+				return Err(Error.from("cannot write {path}"))
+			}
+
+			count += 1
+		}
+
+		return Ok(count)
+	}
+
+	private mut fn read_entry(position: int) -> Result<int, Error>
+	{
+		let data = self.data[..]
+		if position + ENTRY_SIZE > data.len || read_number(data, position, 4) != ENTRY_MARK
+		{
+			return Err(Error.from("the list of files is damaged"))
+		}
+
+		let name_size = read_number(data, position + 28, 2)
+		let next = position + ENTRY_SIZE + name_size + read_number(data, position + 30, 2) + read_number(data, position + 32, 2)
+		let flags = read_number(data, position + 8, 2)
+		if next > data.len
+		{
+			return Err(Error.from("the list of files is damaged"))
+		}
+
+		let name = read_name(data[position + ENTRY_SIZE..position + ENTRY_SIZE + name_size], flags)
+		let is_directory = name.ends_with("/")
+		self.entries.add(ZipEntry(
+			name: name,
+			size: read_number(data, position + 24, 4),
+			packed_size: read_number(data, position + 20, 4),
+			is_directory: is_directory,
+			check_sum: read_number(data, position + 16, 4),
+			method: read_number(data, position + 10, 2),
+			flags: flags,
+			position: read_number(data, position + 42, 4)))
+		return Ok(next)
+	}
+
+	private fn read_data(entry: *ZipEntry) -> Result<List<u8>, Error>
+	{
+		let data = self.data[..]
+		if entry.flags & FLAG_ENCRYPTED != 0
+		{
+			return Err(Error.from("'{entry.name}' is encrypted, this is not supported"))
+		}
+
+		if entry.position + LOCAL_SIZE > data.len || read_number(data, entry.position, 4) != LOCAL_MARK
+		{
+			return Err(Error.from("'{entry.name}' is damaged"))
+		}
+
+		let skipped = read_number(data, entry.position + 26, 2) + read_number(data, entry.position + 28, 2)
+		let start = entry.position + LOCAL_SIZE + skipped
+		if start + entry.packed_size > data.len
+		{
+			return Err(Error.from("'{entry.name}' is damaged"))
+		}
+
+		let packed = data[start..start + entry.packed_size]
+		let content = unpack(packed, entry.method, entry.size)?
+		if content.len != entry.size || get_check_sum(content) as int != entry.check_sum
+		{
+			return Err(Error.from("'{entry.name}' is damaged"))
+		}
+
+		return Ok(content)
+	}
+}
+
+struct ZipWriter
+{
+	private output: List<u8>
+	private list: List<u8>
+	private count: int
+
+	mut fn add(name: str, data: []u8) -> Result<void, Error>
+	{
+		if !is_safe_name(name) || name.ends_with("/")
+		{
+			return Err(Error.from("'{name}' is not a safe file name"))
+		}
+
+		let packed = compress(data)
+		if packed.len < data.len
+		{
+			return self.add_entry(name, data, packed, METHOD_DEFLATE)
+		}
+
+		return self.add_entry(name, data, data, METHOD_STORED)
+	}
+
+	mut fn add_directory(name: str) -> Result<void, Error>
+	{
+		let full = if name.ends_with("/") { String.from(name) } else { "{name}/" }
+		if !is_safe_name(full)
+		{
+			return Err(Error.from("'{name}' is not a safe directory name"))
+		}
+
+		let nothing = zeroed<[]u8>()
+		return self.add_entry(full, nothing, nothing, METHOD_STORED)
+	}
+
+	mut fn add_file(path: str, name: str) -> Result<void, Error>
+	{
+		let data = read_bytes(path)?
+		return self.add(name, data)
+	}
+
+	mut fn add_files(directory: str, prefix: str = "") -> Result<void, Error>
+	{
+		let names = list_names(directory)?
+		for name in names
+		{
+			let path = "{directory}/{name}"
+			let full = "{prefix}{name}"
+			if is_directory(path)
+			{
+				self.add_directory(full)?
+				self.add_files(path, "{full}/")?
+			}
+			else
+			{
+				self.add_file(path, full)?
+			}
+		}
+
+		return Ok()
+	}
+
+	fn get_bytes() -> List<u8>
+	{
+		var data = self.output.clone()
+		data.add_all(self.list)
+		add_number(mut data, END_MARK, 4)
+		add_number(mut data, 0, 4)
+		add_number(mut data, self.count, 2)
+		add_number(mut data, self.count, 2)
+		add_number(mut data, self.list.len, 4)
+		add_number(mut data, self.output.len, 4)
+		add_number(mut data, 0, 2)
+		return data
+	}
+
+	fn save(path: str) -> Result<void, Error>
+	{
+		let file = File.create(path)?
+		if !file.write(self.get_bytes())
+		{
+			return Err(Error.from("cannot write {path}"))
+		}
+
+		return Ok()
+	}
+
+	private mut fn add_entry(name: str, data: []u8, packed: []u8, method: int) -> Result<void, Error>
+	{
+		let position = self.output.len
+		let total = position + packed.len + self.list.len + (name.len + LOCAL_SIZE + ENTRY_SIZE) * 2
+		if name.len > COMMENT_LIMIT || self.count + 1 >= COUNT_LIMIT || data.len >= NUMBER_LIMIT || total >= NUMBER_LIMIT
+		{
+			return Err(Error.from("the archive is too large, ZIP64 is not supported"))
+		}
+
+		var common = List<u8>()
+		add_number(mut common, VERSION, 2)
+		add_number(mut common, FLAG_UTF8, 2)
+		add_number(mut common, method, 2)
+		add_number(mut common, get_packed_time(DateTime.get_local()), 4)
+		add_number(mut common, get_check_sum(data) as int, 4)
+		add_number(mut common, packed.len, 4)
+		add_number(mut common, data.len, 4)
+		add_number(mut common, name.len, 2)
+		add_number(mut common, 0, 2)
+		add_number(mut self.output, LOCAL_MARK, 4)
+		self.output.add_all(common)
+		self.output.add_all(name as []u8)
+		self.output.add_all(packed)
+		add_number(mut self.list, ENTRY_MARK, 4)
+		add_number(mut self.list, VERSION, 2)
+		self.list.add_all(common)
+		add_number(mut self.list, 0, 6)
+		add_number(mut self.list, if name.ends_with("/") { DIRECTORY_ATTRIBUTE } else { 0 }, 4)
+		add_number(mut self.list, position, 4)
+		self.list.add_all(name as []u8)
+		self.count += 1
+		return Ok()
+	}
+}
+
+fn compress(data: []u8) -> List<u8> => deflate_data(data)
+
+fn decompress(data: []u8, limit: int = DEFAULT_LIMIT) -> Result<List<u8>, Error>
+{
+	var used = 0
+	return inflate_data(data, &used, limit)
+}
+
+fn make_gzip(data: []u8) -> List<u8>
+{
+	var output = List<u8>.from(GZIP_HEADER[..])
+	output.add_all(compress(data))
+	add_number(mut output, get_check_sum(data) as int, 4)
+	add_number(mut output, data.len & 0xFFFFFFFF, 4)
+	return output
+}
+
+fn read_gzip(data: []u8, limit: int = DEFAULT_LIMIT) -> Result<List<u8>, Error>
+{
+	var output = List<u8>()
+	var position = 0
+	while position < data.len || position == 0
+	{
+		let start = skip_gzip_header(data, position)
+		if start < 0
+		{
+			return Err(Error.from("this is not gzip data"))
+		}
+
+		var used = 0
+		let part = inflate_data(data[start..], &used, limit - output.len)?
+		position = start + used + 8
+		if position > data.len || read_number(data, position - 8, 4) != get_check_sum(part) as int
+			|| read_number(data, position - 4, 4) != part.len & 0xFFFFFFFF
+		{
+			return Err(Error.from("the gzip data is damaged"))
+		}
+
+		output.add_all(part)
+	}
+
+	return Ok(output)
+}
+
+fn get_check_sum(data: []u8) -> u32
+{
+	var table: [256]u32
+	for index in 0..256
+	{
+		var value = index as u32
+		for bit in 0..8
+		{
+			value = if value & 1 == 1 { value >> 1 ^ CHECK_POLYNOMIAL } else { value >> 1 }
+		}
+
+		table[index] = value
+	}
+
+	var sum: u32 = 0xFFFFFFFF
+	for code in data
+	{
+		sum = table[((sum ^ code as u32) & 255) as int] ^ sum >> 8
+	}
+
+	return sum ^ 0xFFFFFFFF
+}
+
+private fn add_number(mut output: List<u8>, value: int, size: int)
+{
+	for index in 0..size
+	{
+		output.add((value >> (index * 8) & 255) as u8)
+	}
+}
+
+private fn read_number(data: []u8, position: int, size: int) -> int
+{
+	var value = 0
+	for index in 0..size
+	{
+		value = value | (data[position + index] as int << (index * 8))
+	}
+
+	return value
+}
+
+private fn skip_gzip_header(data: []u8, start: int) -> int
+{
+	if data.len - start < GZIP_HEADER.len || data[start] != GZIP_HEADER[0] || data[start + 1] != GZIP_HEADER[1] || data[start + 2] != 8
+	{
+		return -1
+	}
+
+	let flags = data[start + 3]
+	var position = start + GZIP_HEADER.len
+	if flags & GZIP_UNKNOWN != 0
+	{
+		return -1
+	}
+
+	if flags & GZIP_EXTRA != 0
+	{
+		if position + 2 > data.len
+		{
+			return -1
+		}
+
+		position += 2 + read_number(data, position, 2)
+	}
+
+	for flag in [GZIP_NAME, GZIP_COMMENT]
+	{
+		if flags & flag == 0
+		{
+			continue
+		}
+
+		while position < data.len && data[position] != 0
+		{
+			position += 1
+		}
+
+		position += 1
+	}
+
+	position += if flags & GZIP_CHECK != 0 { 2 } else { 0 }
+	return if position > data.len { -1 } else { position }
+}
+
+private fn unpack(data: []u8, method: int, size: int) -> Result<List<u8>, Error>
+{
+	if method == METHOD_STORED
+	{
+		return Ok(List<u8>.from(data))
+	}
+
+	if method != METHOD_DEFLATE
+	{
+		return Err(Error.from("the compression method {method} is not supported"))
+	}
+
+	return decompress(data, size)
+}
+
+private fn find_end(data: []u8) -> int
+{
+	let last = data.len - END_SIZE
+	for position in last..=max(last - COMMENT_LIMIT, 0) step -1
+	{
+		if read_number(data, position, 4) == END_MARK && position + END_SIZE + read_number(data, position + 20, 2) == data.len
+		{
+			return position
+		}
+	}
+
+	return -1
+}
+
+private fn read_name(data: []u8, flags: int) -> String
+{
+	let text = data as str
+	var is_plain = flags & FLAG_UTF8 != 0
+	if !is_plain
+	{
+		is_plain = data.find_where(fn(code) => code > 127) < 0
+	}
+
+	if is_plain
+	{
+		return text.replace("\\", "/")
+	}
+
+	var units = List<u16>()
+	units.resize(data.len, 0)
+	let count = MultiByteToWideChar(OLD_CODE_PAGE, 0, data.data, data.len as i32, units.data, units.len as i32)
+	return String.from_units(units[..count as int]).replace("\\", "/")
+}
+
+private fn is_safe_name(name: str) -> bool
+{
+	let path = if name.ends_with("/") { name[..name.len - 1] } else { name }
+	for code in path
+	{
+		if code < ' ' || code == '\\' || (FORBIDDEN_IN_NAMES as []u8).contains(code)
+		{
+			return false
+		}
+	}
+
+	for part in path.split("/")
+	{
+		if part.is_empty() || part.ends_with(".") || part.ends_with(" ") || is_device(part)
+		{
+			return false
+		}
+	}
+
+	return true
+}
+
+private fn is_device(name: str) -> bool
+{
+	let dot = name.find(".")
+	let base = (if dot < 0 { name } else { name[..dot] }).trim().to_upper()
+	for device in DEVICE_NAMES
+	{
+		if base == device
+		{
+			return true
+		}
+	}
+
+	return base.len > 3 && base.len <= 5 && (base.starts_with("COM") || base.starts_with("LPT"))
+}
+
+private fn list_names(directory: str) -> Result<List<String>, Error>
+{
+	var names = List<String>()
+	var found = FoundFile()
+	let search = FindFirstFileW("{directory}\\*".to_wide().data, &found)
+	if search as int == -1
+	{
+		return Err(Error.from("cannot list {directory}"))
+	}
+
+	defer FindClose(search)
+	loop
+	{
+		let name = String.from_wide(&found.name as *u16)
+		if name != "." && name != ".."
+		{
+			names.add(name)
+		}
+
+		if FindNextFileW(search, &found) == 0
+		{
+			return Ok(names)
+		}
+	}
+}
+
+private fn create_directories(path: str)
+{
+	for position, code in path
+	{
+		if code == '/' && position > 0
+		{
+			create_directory(path[..position])
+		}
+	}
+
+	create_directory(path)
+}
+
+private fn get_packed_time(time: DateTime) -> int
+{
+	let date = (time.year as int - 1980) << 9 | time.month as int << 5 | time.day as int
+	return date << 16 | time.hour as int << 11 | time.minute as int << 5 | time.second as int / 2
+}
+
+private fn make_noise(size: int, kinds: int) -> List<u8>
+{
+	var state: u32 = 12345
+	var data = List<u8>()
+	for index in 0..size
+	{
+		state = wrapping_noise(state)
+		data.add(((state >> 16) as int % kinds) as u8)
+	}
+
+	return data
+}
+
+private fn wrapping_noise(state: u32) -> u32 => ((state as u64 * 1103515245 + 12345) & 0x7FFFFFFF) as u32
+
+private fn is_kept(data: []u8) -> bool
+{
+	let packed = compress(data)
+	let unpacked = decompress(packed).unwrap()
+	return unpacked[..] as str == data as str
+}
+
+test "packs and unpacks"
+{
+	assert(is_kept("" as []u8) && is_kept("a" as []u8) && is_kept("hello hello hello" as []u8))
+	assert(is_kept("a".repeat(100000)[..] as []u8) && is_kept(make_noise(100000, 256)) && is_kept(make_noise(200000, 4)))
+	assert(is_kept(make_noise(70000, 1)) && is_kept(make_noise(300, 200)))
+	assert(compress("a".repeat(100000)[..] as []u8).len < 300)
+	assert(compress(make_noise(100000, 256)).len < 100100)
+}
+
+test "keeps codes short for uneven data"
+{
+	var data = List<u8>()
+	var count = 1
+	var before = 1
+	for symbol in 0..24
+	{
+		for index in 0..count
+		{
+			data.add(symbol as u8)
+			data.add((symbol * 7 + index) as u8 & 31)
+		}
+
+		let next = count + before
+		before = count
+		count = next
+	}
+
+	assert(is_kept(data))
+}
+
+test "checks gzip data"
+{
+	let packed = make_gzip("hello" as []u8)
+	assert(read_gzip(packed).unwrap()[..] as str == "hello" && get_check_sum("123456789" as []u8) == 0xCBF43926)
+	var twice = packed.clone()
+	twice.add_all(packed)
+	assert(read_gzip(twice).unwrap()[..] as str == "hellohello")
+	for index in 0..packed.len
+	{
+		assert(read_gzip(packed[..index]).is_error())
+	}
+
+	var changed = packed.clone()
+	changed[packed.len - 5] ^= 1
+	assert(read_gzip(changed).is_error())
+}
+
+test "stops at the limit"
+{
+	let packed = compress("a".repeat(1000000)[..] as []u8)
+	assert(decompress(packed, 1000).is_error() && decompress(packed, 1000000).is_ok())
+}
+
+test "writes and reads an archive"
+{
+	var writer = ZipWriter()
+	assert(writer.add("notes/hello.txt", "hello hello hello hello" as []u8).is_ok())
+	assert(writer.add("ю.txt", "x" as []u8).is_ok() && writer.add_directory("empty").is_ok())
+	let archive = ZipArchive.from(writer.get_bytes()).unwrap()
+	assert(archive.entries.len == 3 && archive.entries[2].is_directory && archive.find("missing") == null)
+	assert(archive.read("notes/hello.txt").unwrap()[..] as str == "hello hello hello hello")
+	assert(archive.read("ю.txt").unwrap()[..] as str == "x" && archive.read("missing").is_error())
+	assert(archive.find("notes/hello.txt").packed_size < archive.find("notes/hello.txt").size)
+	assert(ZipArchive.from(ZipWriter().get_bytes()).unwrap().entries.len == 0)
+}
+
+test "refuses names that leave the directory"
+{
+	var writer = ZipWriter()
+	for name in ["../a", "a/../b", "/a", "C:/a", "a\\b", "", "a//b", "nul", "Com1.txt", "a ", "a.", "a\nb"]
+	{
+		assert(writer.add(name, "x" as []u8).is_error(), name)
+	}
+
+	assert(writer.add("aa/evil.txt", "x" as []u8).is_ok())
+	var data = writer.get_bytes()
+	for index in 0..data.len - 2
+	{
+		if data[index..index + 3] as str == "aa/"
+		{
+			data[index] = '.'
+			data[index + 1] = '.'
+		}
+	}
+
+	let archive = ZipArchive.from(data).unwrap()
+	assert(archive.entries[0].name == "../evil.txt" && archive.extract_to("zip-test").is_error())
+	assert(!has_path("evil.txt") && !has_path("zip-test"))
+}
+
+test "never breaks on damaged archives"
+{
+	var writer = ZipWriter()
+	assert(writer.add("a.txt", "hello hello hello hello" as []u8).is_ok())
+	let good = writer.get_bytes()
+	for index in 0..good.len
+	{
+		assert(ZipArchive.from(good[..index].to_list()).is_error())
+		for value in [0 as u8, 255 as u8]
+		{
+			var data = good.clone()
+			data[index] = value
+			if let archive = ZipArchive.from(data).get_value()
+			{
+				let content = archive.read("a.txt")
+				assert(content.is_error() || content.unwrap()[..] as str == "hello hello hello hello")
+			}
+		}
+	}
+}
+
+test "reads names of old programs"
+{
+	assert(read_name("a\\b.txt" as []u8, 0) == "a/b.txt" && read_name([0x81, 'a'], 0) == "üa")
+	assert(read_name("ю" as []u8, FLAG_UTF8) == "ю")
+}
+
+test "packs and unpacks a directory"
+{
+	create_directory("zip-test")
+	create_directory("zip-test/in")
+	create_directory("zip-test/in/deep")
+	assert(write_text("zip-test/in/deep/a.txt", "first").is_ok() && write_text("zip-test/in/b.txt", "").is_ok())
+	var writer = ZipWriter()
+	assert(writer.add_files("zip-test/in").is_ok() && writer.save("zip-test/all.zip").is_ok())
+	let archive = ZipArchive.open("zip-test/all.zip").unwrap()
+	assert(archive.extract_to("zip-test/out", 2).is_error() && archive.extract_to("zip-test/out").unwrap() == 2)
+	assert(read_text("zip-test/out/deep/a.txt").unwrap() == "first" && read_text("zip-test/out/b.txt").unwrap() == "")
+	for path in ["in/deep/a.txt", "in/b.txt", "out/deep/a.txt", "out/b.txt", "all.zip"]
+	{
+		assert(delete_file("zip-test/{path}"))
+	}
+
+	for path in ["/in/deep", "/in", "/out/deep", "/out", ""]
+	{
+		assert(delete_directory("zip-test{path}"))
+	}
+}
