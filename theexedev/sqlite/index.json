@@ -1,0 +1,43 @@
+{
+  "name": "theexedev/sqlite",
+  "versions": [
+    {
+      "version": "0.0.1",
+      "sha256": "ea740d9e56b272d900d099896bab3e6f082cad79da6f8e42d85dc372ac2882e5",
+      "published_at": "2026-12-22T14:10:07.8062241+00:00",
+      "manifest": {
+        "name": "theexedev/sqlite",
+        "authors": [
+          "TheExe"
+        ],
+        "description": "SQLite databases with the SQLite library of Windows",
+        "license": "MIT",
+        "version": "0.0.1",
+        "keywords": [
+          "sqlite",
+          "sql",
+          "database"
+        ],
+        "registry": "crater",
+        "repository": "",
+        "publish_also_in": [],
+        "can_publish": true,
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_skid": [],
+        "skid": {
+          "type": "package"
+        },
+        "import_relative": [],
+        "relative": "",
+        "overrides": []
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- Open a database, run SQL with safe parameters, read rows, transactions."
+    }
+  ]
+}
