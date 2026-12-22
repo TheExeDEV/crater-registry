@@ -1,0 +1,151 @@
+import Std.Files
+import Std.Time
+
+private const LINE_INDENT: str = "\n    "
+private const OLD_SUFFIX: str = ".old"
+
+enum Level : u8
+{
+	Debug
+	Info
+	Warning
+	Error
+
+	fn get_label() -> str
+	{
+		return match self
+		{
+			Debug => "DEBUG"
+			Info => "INFO "
+			Warning => "WARN "
+			Error => "ERROR"
+		}
+	}
+}
+
+struct Logger
+{
+	level: Level
+	is_quiet: bool
+	private path: String
+	private limit: int
+
+	static fn create(level: Level = Level.Info, is_quiet: bool = false) -> Logger
+	{
+		return Logger(level: level, is_quiet: is_quiet, path: String(), limit: 0)
+	}
+
+	mut fn set_file(path: str, limit: int = 0) -> Result<void, Error>
+	{
+		append_text(path, "")?
+		self.path = String.from(path)
+		self.limit = limit
+		return Ok()
+	}
+
+	fn is_enabled(level: Level) -> bool => level as int >= self.level as int
+
+	fn debug(text: str) -> bool => self.write(Level.Debug, text)
+	fn info(text: str) -> bool => self.write(Level.Info, text)
+	fn warning(text: str) -> bool => self.write(Level.Warning, text)
+	fn error(text: str) -> bool => self.write(Level.Error, text)
+
+	fn write(level: Level, text: str) -> bool
+	{
+		if !self.is_enabled(level)
+		{
+			return true
+		}
+
+		let line = make_line(DateTime.get_local(), level, text)
+		if !self.is_quiet
+		{
+			if level as int >= Level.Warning as int
+			{
+				print_error(line)
+			}
+			else
+			{
+				print(line)
+			}
+		}
+
+		if self.path.len == 0
+		{
+			return true
+		}
+
+		self.rotate(line.len + 1)
+		return append_text(self.path, "{line}\n").is_ok()
+	}
+
+	private fn rotate(added: int)
+	{
+		if self.limit <= 0
+		{
+			return
+		}
+
+		let size = get_file_size(self.path)
+		if size > 0 && size + added > self.limit
+		{
+			move_file(self.path, "{self.path}{OLD_SUFFIX}")
+		}
+	}
+}
+
+fn make_line(time: DateTime, level: Level, text: str) -> String
+{
+	let content = text.replace("\r", "").replace("\n", LINE_INDENT)
+	return "{time}.{time.millisecond:03} {level.get_label()} {content}"
+}
+
+private fn get_file_size(path: str) -> int
+{
+	if let file = File.open(path).get_value()
+	{
+		return file.get_size()
+	}
+
+	return 0
+}
+
+test "makes one line for one message"
+{
+	let time = DateTime(year: 2026, month: 1, weekday: 0, day: 2, hour: 3, minute: 4, second: 5, millisecond: 6)
+	assert(make_line(time, Level.Info, "ready") == "2026-01-02 03:04:05.006 INFO  ready")
+	assert(make_line(time, Level.Error, "a\r\n2026-01-02 fake") == "2026-01-02 03:04:05.006 ERROR a\n    2026-01-02 fake")
+}
+
+test "skips levels below its own"
+{
+	var logger = Logger.create(Level.Warning, true)
+	assert(!logger.is_enabled(Level.Debug) && !logger.is_enabled(Level.Info))
+	assert(logger.is_enabled(Level.Warning) && logger.is_enabled(Level.Error))
+	logger.level = Level.Debug
+	assert(logger.is_enabled(Level.Debug))
+}
+
+test "writes to a file and starts a new one at the limit"
+{
+	let path = "log-test.txt"
+	let old = "log-test.txt.old"
+	delete_file(path)
+	delete_file(old)
+	var logger = Logger.create(Level.Info, true)
+	assert(logger.set_file(path, 80).is_ok())
+	assert(logger.debug("hidden") && logger.info("first") && logger.info("second"))
+	let both = read_text(path).unwrap()
+	assert(both.get_lines().len == 3 && both.contains("INFO  first\n") && !both.contains("hidden"))
+	assert(logger.warning("third"))
+	assert(read_text(path).unwrap().get_lines().len == 2)
+	assert(read_text(old).unwrap() == both)
+	delete_file(path)
+	delete_file(old)
+}
+
+test "tells when the file cannot be opened"
+{
+	var logger = Logger.create()
+	assert(logger.set_file("no-such-folder\\log.txt").is_error())
+}

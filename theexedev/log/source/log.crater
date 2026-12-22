@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/log"
+version = "0.0.1"
+type = "package"
+description = "Log messages to the console and to a file"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["log", "logging", "console"]
+registry = "crater"
+publish = true

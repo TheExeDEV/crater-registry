@@ -1,0 +1,43 @@
+{
+  "name": "theexedev/log",
+  "versions": [
+    {
+      "version": "0.0.1",
+      "sha256": "098948ffa5bffc6ae3f23c71e0ccca41c1c038c89f2419bf48987b6bc658dc1f",
+      "published_at": "2026-12-22T14:10:04.7122174+00:00",
+      "manifest": {
+        "name": "theexedev/log",
+        "authors": [
+          "TheExe"
+        ],
+        "description": "Log messages to the console and to a file",
+        "license": "MIT",
+        "version": "0.0.1",
+        "keywords": [
+          "log",
+          "logging",
+          "console"
+        ],
+        "registry": "crater",
+        "repository": "",
+        "publish_also_in": [],
+        "can_publish": true,
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_skid": [],
+        "skid": {
+          "type": "package"
+        },
+        "import_relative": [],
+        "relative": "",
+        "overrides": []
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- Levels, console output, log files with a size limit."
+    }
+  ]
+}
