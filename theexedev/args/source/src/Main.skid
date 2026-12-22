@@ -1,0 +1,434 @@
+private const HELP_NAME: str = "help"
+private const HELP_SHORT: str = "h"
+private const COLUMN_GAP: int = 2
+
+enum OptionKind
+{
+	Flag
+	Value
+	Argument
+}
+
+private struct Rule
+{
+	kind: OptionKind
+	name: String
+	short: String
+	help: String
+	is_required: bool
+
+	fn get_label() -> String
+	{
+		return match self.kind
+		{
+			Flag => "{self.get_prefix()}--{self.name}"
+			Value => "{self.get_prefix()}--{self.name} <value>"
+			Argument => "<{self.name}>"
+		}
+	}
+
+	fn get_prefix() -> String => if self.short.len > 0 { "-{self.short}, " } else { String.from("    ") }
+}
+
+struct Arguments
+{
+	values: Map<String, List<String>>
+
+	fn has(name: str) -> bool => self.values.has(name)
+
+	fn get(name: str) -> str?
+	{
+		let items = self.get_all(name)
+		if items.len == 0
+		{
+			return null
+		}
+
+		return Some(items[items.len - 1])
+	}
+
+	fn get_all(name: str) -> []String
+	{
+		let found = self.values.get(name)
+		if found == null
+		{
+			return zeroed<[]String>()
+		}
+
+		return *found
+	}
+
+	fn get_int(name: str, fallback: int = 0) -> Result<int, Error>
+	{
+		if let text = self.get(name)
+		{
+			if let value = text.to_int()
+			{
+				return Ok(value)
+			}
+
+			return Err(Error.from("'{name}' needs a whole number, not '{text}'"))
+		}
+
+		return Ok(fallback)
+	}
+}
+
+struct Parser
+{
+	private program: String
+	private about: String
+	private rules: List<Rule>
+
+	static fn create(program: str, about: str = "") -> Parser
+	{
+		var output = Parser(program: String.from(program), about: String.from(about), rules: List<Rule>())
+		output.add_flag(HELP_NAME, HELP_SHORT, "Show this text")
+		return output
+	}
+
+	mut fn add_flag(name: str, short: str = "", help: str = "")
+	{
+		self.add_rule(OptionKind.Flag, name, short, help, false)
+	}
+
+	mut fn add_option(name: str, short: str = "", help: str = "", is_required: bool = false)
+	{
+		self.add_rule(OptionKind.Value, name, short, help, is_required)
+	}
+
+	mut fn add_argument(name: str, help: str = "", is_required: bool = true)
+	{
+		self.add_rule(OptionKind.Argument, name, "", help, is_required)
+	}
+
+	fn parse(words: []String) -> Result<Arguments, Error>
+	{
+		var output = Arguments()
+		var plain = List<String>()
+		var index = 0
+		var is_open = true
+		while index < words.len
+		{
+			let word: str = words[index]
+			index += 1
+			if !is_open || !is_option(word)
+			{
+				plain.add(String.from(word))
+				continue
+			}
+
+			if word == "--"
+			{
+				is_open = false
+				continue
+			}
+
+			let next: str? = if index < words.len { Some(words[index] as str) } else { null }
+			let is_long = word.starts_with("--")
+			let is_used = if is_long { self.read_long(mut output, word[2..], next) } else { self.read_short(mut output, word[1..], next) }
+			if is_used?
+			{
+				index += 1
+			}
+		}
+
+		self.place_arguments(mut output, plain)?
+		if !output.has(HELP_NAME)
+		{
+			self.check_required(output)?
+		}
+
+		return Ok(output)
+	}
+
+	fn get_help() -> String
+	{
+		var output = "Usage: {self.program} [options]"
+		var width = 0
+		for rule in self.rules
+		{
+			width = max(width, rule.get_label().len)
+			if rule.kind == OptionKind.Argument
+			{
+				let place: String = if rule.is_required { " <{rule.name}>" } else { " [{rule.name}]" }
+				output.add(place)
+			}
+		}
+
+		output.add("\n")
+		if self.about.len > 0
+		{
+			output.add("\n{self.about}\n")
+		}
+
+		self.write_rules(mut output, "Arguments", width, true)
+		self.write_rules(mut output, "Options", width, false)
+		return output
+	}
+
+	private mut fn add_rule(own kind: OptionKind, name: str, short: str, help: str, is_required: bool)
+	{
+		assert(name.len > 0 && !name.starts_with("-") && !name.contains("="), "this name cannot be used on a command line")
+		assert(short.len <= 1 && short != "-", "a short name is one letter")
+		assert(self.find_rule(name) < 0, "this name is already used")
+		assert(short.len == 0 || self.find_short(short) < 0, "this short name is already used")
+		self.rules.add(Rule(kind: kind, name: String.from(name), short: String.from(short), help: String.from(help), is_required: is_required))
+	}
+
+	private fn find_rule(name: str) -> int
+	{
+		for index, rule in self.rules
+		{
+			if rule.name == name
+			{
+				return index
+			}
+		}
+
+		return -1
+	}
+
+	private fn find_short(short: str) -> int
+	{
+		for index, rule in self.rules
+		{
+			if rule.short == short
+			{
+				return index
+			}
+		}
+
+		return -1
+	}
+
+	private fn read_long(mut output: Arguments, text: str, next: str?) -> Result<bool, Error>
+	{
+		let middle = text.find("=")
+		let name = if middle < 0 { text } else { text[..middle] }
+		let place = self.find_rule(name)
+		if place < 0 || self.rules[place].kind == OptionKind.Argument
+		{
+			return Err(Error.from("unknown option --{name}"))
+		}
+
+		if self.rules[place].kind == OptionKind.Flag
+		{
+			if middle >= 0
+			{
+				return Err(Error.from("--{name} does not take a value"))
+			}
+
+			add_value(mut output, name, "")
+			return Ok(false)
+		}
+
+		if middle >= 0
+		{
+			add_value(mut output, name, text[middle + 1..])
+			return Ok(false)
+		}
+
+		return self.read_next(mut output, name, next)
+	}
+
+	private fn read_short(mut output: Arguments, text: str, next: str?) -> Result<bool, Error>
+	{
+		for index in 0..text.len
+		{
+			let short = text[index..index + 1]
+			let place = self.find_short(short)
+			if place < 0
+			{
+				return Err(Error.from("unknown option -{text[index..]}"))
+			}
+
+			let name: str = self.rules[place].name
+			if self.rules[place].kind == OptionKind.Flag
+			{
+				add_value(mut output, name, "")
+				continue
+			}
+
+			let rest = text[index + 1..]
+			if rest.len == 0
+			{
+				return self.read_next(mut output, name, next)
+			}
+
+			add_value(mut output, name, if rest.starts_with("=") { rest[1..] } else { rest })
+			return Ok(false)
+		}
+
+		return Ok(false)
+	}
+
+	private fn read_next(mut output: Arguments, name: str, next: str?) -> Result<bool, Error>
+	{
+		if let value = next
+		{
+			if !is_option(value)
+			{
+				add_value(mut output, name, value)
+				return Ok(true)
+			}
+		}
+
+		return Err(Error.from("--{name} needs a value"))
+	}
+
+	private fn place_arguments(mut output: Arguments, words: []String) -> Result<void, Error>
+	{
+		var index = 0
+		for rule in self.rules
+		{
+			if rule.kind == OptionKind.Argument && index < words.len
+			{
+				add_value(mut output, rule.name, words[index])
+				index += 1
+			}
+		}
+
+		if index < words.len
+		{
+			return Err(Error.from("unexpected argument '{words[index]}'"))
+		}
+
+		return Ok()
+	}
+
+	private fn check_required(found: Arguments) -> Result<void, Error>
+	{
+		for rule in self.rules
+		{
+			if rule.is_required && !found.has(rule.name)
+			{
+				return Err(Error.from("{rule.get_label().trim()} is missing"))
+			}
+		}
+
+		return Ok()
+	}
+
+	private fn write_rules(mut output: String, title: str, width: int, is_argument: bool)
+	{
+		var is_first = true
+		for rule in self.rules
+		{
+			if (rule.kind == OptionKind.Argument) != is_argument
+			{
+				continue
+			}
+
+			if is_first
+			{
+				output.add("\n{title}:\n")
+				is_first = false
+			}
+
+			let label = rule.get_label()
+			output.add("  {label}")
+			if rule.help.len > 0
+			{
+				output.add(" ".repeat(width - label.len + COLUMN_GAP))
+				output.add(rule.help)
+			}
+
+			output.add("\n")
+		}
+	}
+}
+
+private fn add_value(mut target: Arguments, name: str, value: str)
+{
+	let found = target.values.get(name)
+	if found != null
+	{
+		found.add(String.from(value))
+		return
+	}
+
+	var items = List<String>()
+	items.add(String.from(value))
+	target.values.set(String.from(name), items)
+}
+
+private fn is_number(word: str) -> bool => "0123456789.".contains(word[1..2]) && word.to_float().is_some()
+
+private fn is_option(word: str) -> bool => word.len > 1 && word.starts_with("-") && !is_number(word)
+
+private fn make_words(line: str) -> List<String> => line.split(" ").map(fn(word) => String.from(word))
+
+private fn make_parser() -> Parser
+{
+	var parser = Parser.create("pack", "Packs a folder.")
+	parser.add_argument("folder", "What to pack")
+	parser.add_argument("target", is_required: false)
+	parser.add_flag("verbose", "v", "Show every file")
+	parser.add_flag("quick", "q")
+	parser.add_option("level", "l", "From 1 to 9")
+	parser.add_option("exclude", help: "A name to skip")
+	return parser
+}
+
+test "reads flags, options and arguments"
+{
+	let found = make_parser().parse(make_words("src -vq --level 7 out.zip --exclude=a --exclude b=c")).unwrap()
+	assert(found.has("verbose") && found.has("quick") && !found.has("help"))
+	assert(found.get("folder").unwrap() == "src")
+	assert(found.get("target").unwrap() == "out.zip")
+	assert(found.get_int("level").unwrap() == 7)
+	assert(found.get_all("exclude").join("|") == "a|b=c")
+	assert(found.get("exclude").unwrap() == "b=c")
+	assert(found.get_all("target").len == 1 && found.get_all("other").len == 0)
+}
+
+test "reads every form of a short option"
+{
+	for line in ["src -l 5", "src -l5", "src -l=5", "src -vl5", "src -vql 5"]
+	{
+		let found = make_parser().parse(make_words(line)).unwrap()
+		assert(found.get_int("level").unwrap() == 5, "a short option was not read")
+	}
+}
+
+test "tells negative numbers and words after -- from options"
+{
+	let found = make_parser().parse(make_words("-5 --level -3 -- -v")).unwrap()
+	assert(found.get("folder").unwrap() == "-5")
+	assert(found.get_int("level").unwrap() == -3)
+	assert(found.get("target").unwrap() == "-v")
+	assert(!found.has("verbose"))
+}
+
+test "explains mistakes"
+{
+	let parser = make_parser()
+	assert(parser.parse(make_words("src --fast")).get_error().message == "unknown option --fast")
+	assert(parser.parse(make_words("src --folder x")).get_error().message == "unknown option --folder")
+	assert(parser.parse(make_words("src -vx")).get_error().message == "unknown option -x")
+	assert(parser.parse(make_words("src --level")).get_error().message == "--level needs a value")
+	assert(parser.parse(make_words("src --level -v")).get_error().message == "--level needs a value")
+	assert(parser.parse(make_words("src --quick=1")).get_error().message == "--quick does not take a value")
+	assert(parser.parse(make_words("a b c")).get_error().message == "unexpected argument 'c'")
+	assert(parser.parse(make_words("-v")).get_error().message == "<folder> is missing")
+	assert(parser.parse(make_words("a -l x")).unwrap().get_int("level").get_error().message == "'level' needs a whole number, not 'x'")
+	assert(parser.parse(make_words("a")).unwrap().get_int("level", 6).unwrap() == 6)
+}
+
+test "asks for required options, but not next to --help"
+{
+	var parser = Parser.create("tool")
+	parser.add_option("name", "n", is_required: true)
+	assert(parser.parse(List<String>()).get_error().message == "-n, --name <value> is missing")
+	assert(parser.parse(make_words("-h")).unwrap().has("help"))
+}
+
+test "writes the help text"
+{
+	let expected = "Usage: pack [options] <folder> [target]\n\nPacks a folder.\n\nArguments:\n" +
+		"  <folder>               What to pack\n  <target>\n\nOptions:\n" +
+		"  -h, --help             Show this text\n  -v, --verbose          Show every file\n  -q, --quick\n" +
+		"  -l, --level <value>    From 1 to 9\n      --exclude <value>  A name to skip\n"
+	assert(make_parser().get_help() == expected)
+}

@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/args"
+version = "0.0.1"
+type = "package"
+description = "Command line arguments with flags, options and a help text"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["cli", "arguments", "console"]
+registry = "crater"
+publish = true
