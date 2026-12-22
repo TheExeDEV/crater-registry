@@ -1,0 +1,660 @@
+import Std.Network
+import Std.Threads
+
+private const PROXY_AUTOMATIC: u32 = 4
+private const FLAG_SECURE: u32 = 0x00800000
+private const SCHEME_HTTP: i32 = 1
+private const SCHEME_HTTPS: i32 = 2
+private const OPTION_DISABLE_FEATURE: u32 = 63
+private const OPTION_DECOMPRESSION: u32 = 118
+private const FEATURE_COOKIES: u32 = 1
+private const FEATURE_REDIRECTS: u32 = 2
+private const FEATURE_AUTHENTICATION: u32 = 4
+private const DECOMPRESS_ALL: u32 = 3
+private const HEADER_ADD: u32 = 0x20000000
+private const QUERY_STATUS: u32 = 19
+private const QUERY_RAW_HEADERS: u32 = 22
+private const QUERY_NUMBER: u32 = 0x20000000
+private const LENGTH_UNKNOWN: u32 = 0xFFFFFFFF
+private const ERROR_TIMEOUT: u32 = 12002
+private const ERROR_HOST: u32 = 12007
+private const ERROR_CONNECT: u32 = 12029
+private const ERROR_CONNECTION: u32 = 12030
+private const ERROR_CERTIFICATE: u32 = 12175
+private const DEFAULT_TIMEOUT: int = 30000
+private const DEFAULT_LIMIT: int = 268435456
+private const DEFAULT_REDIRECTS: int = 10
+private const READ_SIZE: int = 65536
+private const URL_CAPACITY: int = 8192
+private const AGENT: str = "SkidLang"
+private const TOKEN_MARKS: str = "!#$%&'*+-.^_`|~"
+private const HEX_DIGITS: str = "0123456789ABCDEF"
+
+private struct UrlParts
+{
+	size: u32
+	scheme: *u16
+	scheme_size: u32
+	kind: i32
+	host: *u16
+	host_size: u32
+	port: u16
+	user: *u16
+	user_size: u32
+	password: *u16
+	password_size: u32
+	path: *u16
+	path_size: u32
+	extra: *u16
+	extra_size: u32
+}
+
+private extern "winhttp.dll"
+{
+	fn WinHttpOpen(agent: *u16, access: u32, proxy: *u16, bypass: *u16, flags: u32) -> *void
+	fn WinHttpSetTimeouts(handle: *void, resolve: i32, connect: i32, send: i32, receive: i32) -> i32
+	fn WinHttpCrackUrl(url: *u16, size: u32, flags: u32, parts: *UrlParts) -> i32
+	fn WinHttpConnect(session: *void, host: *u16, port: u16, reserved: u32) -> *void
+	fn WinHttpOpenRequest(
+		connection: *void, verb: *u16, path: *u16, version: *u16, referrer: *u16, types: **u16, flags: u32) -> *void
+	fn WinHttpSetOption(handle: *void, option: u32, value: *void, size: u32) -> i32
+	fn WinHttpAddRequestHeaders(request: *void, headers: *u16, size: u32, flags: u32) -> i32
+	fn WinHttpSendRequest(request: *void, headers: *u16, headers_size: u32, body: *u8, size: u32, total: u32, context: u64) -> i32
+	fn WinHttpReceiveResponse(request: *void, reserved: *void) -> i32
+	fn WinHttpQueryHeaders(request: *void, kind: u32, name: *u16, output: *void, size: *u32, index: *u32) -> i32
+	fn WinHttpReadData(request: *void, output: *u8, size: u32, count: *u32) -> i32
+	fn WinHttpCloseHandle(handle: *void) -> i32
+}
+
+private extern "shlwapi.dll"
+{
+	fn UrlCombineW(base: *u16, relative: *u16, output: *u16, size: *u32, flags: u32) -> i32
+}
+
+private extern "kernel32.dll"
+{
+	fn GetLastError() -> u32
+}
+
+struct HttpHeader
+{
+	name: String
+	value: String
+}
+
+struct HttpResponse
+{
+	status: int
+	url: String
+	headers: List<HttpHeader>
+	body: List<u8>
+
+	fn is_success() -> bool => self.status >= 200 && self.status <= 299
+	fn get_header(name: str) -> String? => find_header(self.headers, name)
+	fn get_text() -> str => self.body.data[0..self.body.len] as str
+}
+
+struct HttpRequest
+{
+	method: String
+	url: String
+	headers: List<HttpHeader>
+	body: List<u8>
+	timeout: int
+	limit: int
+	redirects: int
+
+	static fn create(url: str, method: str = "GET") -> HttpRequest
+	{
+		return HttpRequest(
+			method: String.from(method),
+			url: String.from(url),
+			headers: List<HttpHeader>(),
+			body: List<u8>(),
+			timeout: DEFAULT_TIMEOUT,
+			limit: DEFAULT_LIMIT,
+			redirects: DEFAULT_REDIRECTS)
+	}
+
+	mut fn set_header(name: str, value: str)
+	{
+		self.headers.keep(fn(header) => header.name.to_lower() != name.to_lower())
+		self.headers.add(HttpHeader(name: String.from(name), value: String.from(value)))
+	}
+
+	mut fn set_body(data: []u8, kind: str = "application/octet-stream")
+	{
+		self.body = List<u8>.from(data)
+		self.set_header("Content-Type", kind)
+	}
+
+	fn send() -> Result<HttpResponse, Error>
+	{
+		check_request(self)?
+		var method = self.method.clone()
+		var url = self.url.clone()
+		var has_body = true
+		var is_same_site = true
+		var left = self.redirects
+		loop
+		{
+			let address = read_address(url)?
+			let response = send_once(self, address, url, method, has_body, is_same_site)?
+			let next = if is_redirect(response.status) { response.get_header("location") } else { null }
+			if next.is_none() || self.redirects <= 0
+			{
+				return Ok(response)
+			}
+
+			if left == 0
+			{
+				return Err(Error.from("{self.url} redirects more than {self.redirects} times"))
+			}
+
+			left -= 1
+			let target = join_url(url, next.unwrap())?
+			let target_address = read_address(target)?
+			if address.is_secure && !target_address.is_secure
+			{
+				return Err(Error.from("{url} redirects from HTTPS to HTTP"))
+			}
+
+			is_same_site = is_same_site && address.is_same(target_address)
+			if response.status == 303 || (response.status <= 302 && method == "POST")
+			{
+				method = if method == "HEAD" { "HEAD" } else { "GET" }
+				has_body = false
+			}
+
+			url = target
+		}
+	}
+}
+
+fn http_get(url: str) -> Result<HttpResponse, Error> => HttpRequest.create(url).send()
+
+fn http_post(url: str, text: str, kind: str = "application/json") -> Result<HttpResponse, Error>
+{
+	var request = HttpRequest.create(url, "POST")
+	request.set_body(text as []u8, kind)
+	return request.send()
+}
+
+fn encode_url(text: str) -> String
+{
+	var output = String()
+	for code in text
+	{
+		if is_letter_or_digit(code) || code == '-' || code == '_' || code == '.' || code == '~'
+		{
+			output.add_byte(code)
+		}
+		else
+		{
+			add_escaped(mut output, code)
+		}
+	}
+
+	return output
+}
+
+private struct Address
+{
+	host: String
+	port: u16
+	path: String
+	is_secure: bool
+
+	fn is_same(other: Address) -> bool
+	{
+		return self.port == other.port && self.is_secure == other.is_secure && self.host.to_lower() == other.host.to_lower()
+	}
+}
+
+private struct Handle
+{
+	value: *void
+
+	drop
+	{
+		if self.value != null
+		{
+			WinHttpCloseHandle(self.value)
+		}
+	}
+
+	static fn open(value: *void, url: str) -> Result<Handle, Error>
+	{
+		if value == null
+		{
+			return Err(make_error(url))
+		}
+
+		return Ok(Handle(value: value))
+	}
+}
+
+private fn check_request(request: HttpRequest) -> Result<void, Error>
+{
+	if !is_token(request.method)
+	{
+		return Err(Error.from("'{request.method}' is not a request method"))
+	}
+
+	for header in request.headers
+	{
+		if !is_token(header.name) || has_control(header.value)
+		{
+			return Err(Error.from("the header '{header.name}' has characters that are not allowed"))
+		}
+	}
+
+	if request.body.len > 0x7FFFFFFF
+	{
+		return Err(Error.from("a request body cannot be larger than 2 GB"))
+	}
+
+	return Ok()
+}
+
+private fn read_address(url: str) -> Result<Address, Error>
+{
+	let wide = url.to_wide()
+	var parts = UrlParts(
+		size: size_of<UrlParts>() as u32,
+		host_size: LENGTH_UNKNOWN,
+		user_size: LENGTH_UNKNOWN,
+		path_size: LENGTH_UNKNOWN,
+		extra_size: LENGTH_UNKNOWN)
+	let is_read = !has_control(url) && WinHttpCrackUrl(wide.data, 0, 0, &parts) != 0
+	if !is_read || parts.host_size == 0 || (parts.kind != SCHEME_HTTP && parts.kind != SCHEME_HTTPS)
+	{
+		return Err(Error.from("'{url}' is not an HTTP address"))
+	}
+
+	if parts.user_size > 0
+	{
+		return Err(Error.from("an address cannot have a user name, use the Authorization header"))
+	}
+
+	let path = String.from_units(parts.path[0..parts.path_size as int])
+	let extra = String.from_units(parts.extra[0..parts.extra_size as int])
+	let full = "{path}{extra}"
+	let mark = full.find("#")
+	let used = if mark < 0 { full[..] } else { full[..mark] }
+	let path_text = if used.starts_with("/") { String.from(used) } else { "/{used}" }
+	return Ok(Address(
+		host: String.from_units(parts.host[0..parts.host_size as int]),
+		port: parts.port,
+		path: escape_path(path_text),
+		is_secure: parts.kind == SCHEME_HTTPS))
+}
+
+private fn send_once(
+	request: HttpRequest, address: Address, url: str, method: str, has_body: bool, is_same_site: bool) -> Result<HttpResponse, Error>
+{
+	let session = Handle.open(WinHttpOpen(AGENT.to_wide().data, PROXY_AUTOMATIC, null, null, 0), url)?
+	let time = clamp(request.timeout, 1, 0x7FFFFFFF) as i32
+	WinHttpSetTimeouts(session.value, time, time, time, time)
+	let connection = Handle.open(WinHttpConnect(session.value, address.host.to_wide().data, address.port, 0), url)?
+	let flags = if address.is_secure { FLAG_SECURE } else { 0 as u32 }
+	let opened = Handle.open(
+		WinHttpOpenRequest(connection.value, method.to_wide().data, address.path.to_wide().data, null, null, null, flags), url)?
+	set_option(opened, OPTION_DISABLE_FEATURE, FEATURE_COOKIES | FEATURE_REDIRECTS | FEATURE_AUTHENTICATION)
+	set_option(opened, OPTION_DECOMPRESSION, DECOMPRESS_ALL)
+	for header in request.headers
+	{
+		if (!is_same_site && is_private_header(header.name)) || (!has_body && header.name.to_lower() == "content-type")
+		{
+			continue
+		}
+
+		if WinHttpAddRequestHeaders(opened.value, "{header.name}: {header.value}".to_wide().data, LENGTH_UNKNOWN, HEADER_ADD) == 0
+		{
+			return Err(make_error(url))
+		}
+	}
+
+	let size = if has_body { request.body.len as u32 } else { 0 as u32 }
+	let body: *u8 = if has_body { request.body.data } else { null }
+	if WinHttpSendRequest(opened.value, null, 0, body, size, size, 0) == 0 || WinHttpReceiveResponse(opened.value, null) == 0
+	{
+		return Err(make_error(url))
+	}
+
+	let content = read_body(opened, request.limit, url)?
+	return Ok(HttpResponse(
+		status: read_status(opened),
+		url: String.from(url),
+		headers: read_headers(opened),
+		body: content))
+}
+
+private fn set_option(request: Handle, option: u32, value: u32)
+{
+	var content = value
+	WinHttpSetOption(request.value, option, &content, 4)
+}
+
+private fn read_status(request: Handle) -> int
+{
+	var status: u32 = 0
+	var size: u32 = 4
+	WinHttpQueryHeaders(request.value, QUERY_STATUS | QUERY_NUMBER, null, &status, &size, null)
+	return status as int
+}
+
+private fn read_headers(request: Handle) -> List<HttpHeader>
+{
+	var headers = List<HttpHeader>()
+	var size: u32 = 0
+	WinHttpQueryHeaders(request.value, QUERY_RAW_HEADERS, null, null, &size, null)
+	var units = List<u16>()
+	units.resize(size as int / 2 + 1, 0)
+	if WinHttpQueryHeaders(request.value, QUERY_RAW_HEADERS, null, units.data, &size, null) == 0
+	{
+		return headers
+	}
+
+	let text = String.from_units(units[..size as int / 2])
+	for line in text.split("\r\n")
+	{
+		let split = line.find(":")
+		if split > 0
+		{
+			headers.add(HttpHeader(name: String.from(line[..split]), value: String.from(line[split + 1..].trim())))
+		}
+	}
+
+	return headers
+}
+
+private fn read_body(request: Handle, limit: int, url: str) -> Result<List<u8>, Error>
+{
+	var body = List<u8>()
+	loop
+	{
+		body.reserve(body.len + READ_SIZE)
+		var count: u32 = 0
+		if WinHttpReadData(request.value, body.data + body.len, READ_SIZE as u32, &count) == 0
+		{
+			return Err(make_error(url))
+		}
+
+		if count == 0
+		{
+			return Ok(body)
+		}
+
+		body.len += count as int
+		if body.len > limit
+		{
+			return Err(Error.from("the answer of {url} is larger than {limit} bytes"))
+		}
+	}
+}
+
+private fn join_url(base: str, relative: str) -> Result<String, Error>
+{
+	var output = List<u16>()
+	output.resize(URL_CAPACITY, 0)
+	var size = URL_CAPACITY as u32
+	if UrlCombineW(base.to_wide().data, relative.to_wide().data, output.data, &size, 0) != 0
+	{
+		return Err(Error.from("{base} redirects to a wrong address"))
+	}
+
+	return Ok(String.from_units(output[..size as int]))
+}
+
+private fn make_error(url: str) -> Error
+{
+	let code = GetLastError()
+	let reason = match code
+	{
+		ERROR_TIMEOUT => "took too long to answer"
+		ERROR_HOST => "was not found"
+		ERROR_CONNECT => "cannot be reached"
+		ERROR_CONNECTION => "closed the connection"
+		ERROR_CERTIFICATE => "has no valid certificate"
+		else => "cannot be read"
+	}
+
+	return Error.from("{url} {reason}", code as int)
+}
+
+private fn find_header(headers: []HttpHeader, name: str) -> String?
+{
+	let wanted = name.to_lower()
+	for header in headers
+	{
+		if header.name.to_lower() == wanted
+		{
+			return Some(header.value.clone())
+		}
+	}
+
+	return null
+}
+
+private fn is_redirect(status: int) -> bool => (status >= 301 && status <= 303) || status == 307 || status == 308
+
+private fn is_private_header(name: str) -> bool
+{
+	let lower = name.to_lower()
+	return lower == "authorization" || lower == "cookie" || lower == "proxy-authorization"
+}
+
+private fn is_letter_or_digit(code: u8) -> bool
+{
+	return (code >= '0' && code <= '9') || (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z')
+}
+
+private fn is_token(text: str) -> bool
+{
+	for code in text
+	{
+		if !is_letter_or_digit(code) && !(TOKEN_MARKS as []u8).contains(code)
+		{
+			return false
+		}
+	}
+
+	return text.len > 0
+}
+
+private fn has_control(text: str) -> bool
+{
+	for code in text
+	{
+		if code < ' ' || code == 127
+		{
+			return true
+		}
+	}
+
+	return false
+}
+
+private fn escape_path(path: str) -> String
+{
+	var output = String()
+	for code in path
+	{
+		if code <= ' ' || code >= 127
+		{
+			add_escaped(mut output, code)
+		}
+		else
+		{
+			output.add_byte(code)
+		}
+	}
+
+	return output
+}
+
+private fn add_escaped(mut output: String, code: u8)
+{
+	output.add_byte('%')
+	output.add_byte(HEX_DIGITS[(code >> 4) as int])
+	output.add_byte(HEX_DIGITS[(code & 15) as int])
+}
+
+private const TEST_PORT: u16 = 47615
+private const TEST_SITE: str = "http://127.0.0.1:47615"
+
+private struct TestServer
+{
+	thread: Thread
+	requests: *List<String>
+
+	drop
+	{
+		self.thread.wait()
+		drop_at(self.requests)
+		heap_release(self.requests)
+	}
+
+	static fn start(own answers: List<str>) -> TestServer
+	{
+		let requests = heap_allocate(size_of<List<String>>()) as *List<String>
+		write_to(requests, List<String>())
+		let listener = Socket.listen_at(TEST_PORT).unwrap()
+		let thread = Thread.run(fn()
+		{
+			for answer in answers
+			{
+				serve_answer(listener, answer, requests)
+			}
+		})
+		return TestServer(thread: thread, requests: requests)
+	}
+
+	mut fn finish() -> List<String>
+	{
+		self.thread.wait()
+		return self.requests.clone()
+	}
+}
+
+private fn serve_answer(listener: Socket, answer: str, requests: *List<String>)
+{
+	let socket = listener.accept_next().unwrap()
+	var request = String()
+	var buffer: [4096]u8
+	while !request.contains("\r\n\r\n") || (request.starts_with("POST") && !request.ends_with("."))
+	{
+		let count = socket.receive(buffer[..])
+		if count <= 0
+		{
+			break
+		}
+
+		request.add(buffer[..count] as str)
+	}
+
+	requests.add(request)
+	if answer.len > 0
+	{
+		socket.send_text("HTTP/1.1 {answer}")
+		socket.finish()
+	}
+
+	socket.receive(buffer[..])
+}
+
+test "sends requests and reads answers"
+{
+	var server = TestServer.start([
+		"200 OK\r\nX-Kind: first \r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+		"404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		"200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n",
+	].to_list())
+	let hello = http_get("{TEST_SITE}/hello?name=a b").unwrap()
+	assert(hello.status == 200 && hello.is_success() && hello.get_text() == "hello")
+	assert(hello.get_header("x-kind").unwrap() == "first" && hello.get_header("X-Missing").is_none())
+	assert(!http_get(TEST_SITE).unwrap().is_success())
+	var request = HttpRequest.create("{TEST_SITE}/send", "POST")
+	request.set_body("body." as []u8, "text/plain")
+	request.set_header("X-Test", "first")
+	request.set_header("x-test", "second")
+	assert(request.send().unwrap().get_text() == "abc")
+	let received = server.finish()
+	assert(received[0].starts_with("GET /hello?name=a%20b HTTP/1.1\r\n") && received[0].contains("User-Agent: SkidLang\r\n"))
+	assert(received[1].starts_with("GET / HTTP/1.1\r\n"))
+	assert(received[2].starts_with("POST /send ") && received[2].ends_with("\r\n\r\nbody."))
+	assert(received[2].contains("Content-Type: text/plain\r\n") && received[2].contains("Content-Length: 5\r\n"))
+	assert(received[2].contains("x-test: second\r\n") && !received[2].contains("first"))
+}
+
+test "follows redirects without the body and the secrets"
+{
+	var server = TestServer.start([
+		"302 Found\r\nLocation: next?a=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		"307 Temporary Redirect\r\nLocation: http://localhost:47615/away\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		"200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone",
+	].to_list())
+	var request = HttpRequest.create("{TEST_SITE}/first/page", "POST")
+	request.set_body("body." as []u8, "text/plain")
+	request.set_header("Authorization", "Bearer key")
+	request.set_header("X-Test", "open")
+	let response = request.send().unwrap()
+	assert(response.get_text() == "done" && response.url == "http://localhost:47615/away")
+	let received = server.finish()
+	assert(received[1].starts_with("GET /first/next?a=1 ") && received[1].contains("Bearer key"))
+	assert(!received[1].contains("body.") && !received[1].contains("text/plain"))
+	assert(received[2].starts_with("GET /away ") && received[2].contains("X-Test: open") && !received[2].contains("Bearer"))
+}
+
+test "stops after too many redirects"
+{
+	let loop_answer = "301 Moved Permanently\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+	let server = TestServer.start([loop_answer, loop_answer, loop_answer].to_list())
+	var request = HttpRequest.create(TEST_SITE)
+	request.redirects = 1
+	assert(request.send().is_error())
+	request.redirects = 0
+	assert(request.send().unwrap().status == 301)
+}
+
+test "stops at the size limit"
+{
+	let server = TestServer.start(["200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"].to_list())
+	var request = HttpRequest.create(TEST_SITE)
+	request.limit = 3
+	assert(request.send().is_error())
+}
+
+test "stops at the time limit"
+{
+	let server = TestServer.start([""].to_list())
+	var request = HttpRequest.create(TEST_SITE)
+	request.timeout = 300
+	let late = request.send()
+	assert(late.get_error().message.contains("took too long"))
+}
+
+test "tells that a site cannot be reached"
+{
+	let missing = http_get("http://127.0.0.1:1/")
+	assert(missing.get_error().message.contains("cannot be reached"))
+}
+
+test "refuses wrong requests"
+{
+	assert(http_get("ftp://localhost/").is_error() && http_get("hello").is_error() && http_get("").is_error())
+	assert(http_get("http://user:word@localhost/").is_error() && http_get("http://localhost/\r\nX: 1").is_error())
+	var request = HttpRequest.create(TEST_SITE)
+	request.set_header("X-Test", "1\r\nX-Other: 2")
+	assert(request.send().is_error())
+	assert(HttpRequest.create(TEST_SITE, "GET /").send().is_error())
+}
+
+test "prepares addresses"
+{
+	assert(encode_url("a/b?é") == "a%2Fb%3F%C3%A9")
+	let address = read_address("https://example.com?q=ю#part").unwrap()
+	assert(address.host == "example.com" && address.port == 443 && address.path == "/?q=%D1%8E" && address.is_secure)
+	assert(read_address("HTTP://localhost:8080/a%20b c").unwrap().path == "/a%20b%20c")
+}
