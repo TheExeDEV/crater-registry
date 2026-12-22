@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/ini"
+version = "0.0.1"
+type = "package"
+description = "Read, change and write INI files"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["ini", "config", "settings"]
+registry = "crater"
+publish = true

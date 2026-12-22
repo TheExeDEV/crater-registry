@@ -1,0 +1,43 @@
+{
+  "name": "theexedev/ini",
+  "versions": [
+    {
+      "version": "0.0.1",
+      "sha256": "599ac57686920498ece8bfc0d401a07208e3e0bc1c2361361039cbf0f37ba5f4",
+      "published_at": "2026-12-22T13:41:37.3223304+00:00",
+      "manifest": {
+        "name": "theexedev/ini",
+        "authors": [
+          "TheExe"
+        ],
+        "description": "Read, change and write INI files",
+        "license": "MIT",
+        "version": "0.0.1",
+        "keywords": [
+          "ini",
+          "config",
+          "settings"
+        ],
+        "registry": "crater",
+        "repository": "",
+        "publish_also_in": [],
+        "can_publish": true,
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_skid": [],
+        "skid": {
+          "type": "package"
+        },
+        "import_relative": [],
+        "relative": "",
+        "overrides": []
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- Reading, changing and writing INI files."
+    }
+  ]
+}

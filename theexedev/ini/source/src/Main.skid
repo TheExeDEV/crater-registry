@@ -1,0 +1,303 @@
+private const BYTE_ORDER_MARK: str = "\u{FEFF}"
+private const COMMENT_MARKS: str = ";#"
+
+struct IniEntry
+{
+	name: String
+	value: String
+}
+
+struct IniSection
+{
+	name: String
+	entries: List<IniEntry>
+}
+
+struct Ini
+{
+	sections: List<IniSection>
+
+	static fn parse(text: str) -> Result<Ini, Error>
+	{
+		var output = Ini()
+		var section = 0
+		output.sections.add(IniSection(name: String(), entries: List<IniEntry>()))
+
+		let content = if text.starts_with(BYTE_ORDER_MARK) { text[BYTE_ORDER_MARK.len..] } else { text }
+		for index, raw in content.get_lines()
+		{
+			let line = raw.trim()
+			if line.is_empty() || is_comment(line)
+			{
+				continue
+			}
+
+			if line.starts_with("[")
+			{
+				if !line.ends_with("]")
+				{
+					return Err(Error.from("line {index + 1}: a section needs ']' at the end"))
+				}
+
+				section = output.add_section(line[1..line.len - 1].trim())
+				continue
+			}
+
+			let middle = line.find("=")
+			if middle <= 0
+			{
+				return Err(Error.from("line {index + 1}: expected 'name = value'"))
+			}
+
+			output.set_entry(section, line[..middle].trim(), remove_quotes(line[middle + 1..].trim()))
+		}
+
+		return Ok(output)
+	}
+
+	fn get(section: str, name: str) -> str?
+	{
+		let place = self.find_section(section)
+		if place < 0
+		{
+			return null
+		}
+
+		let entry = self.find_entry(place, name)
+		if entry < 0
+		{
+			return null
+		}
+
+		return Some(self.sections[place].entries[entry].value)
+	}
+
+	fn has_section(section: str) -> bool => self.find_section(section) >= 0
+
+	mut fn set(section: str, name: str, value: str) -> Result<void, Error>
+	{
+		if !is_section_name(section)
+		{
+			return Err(Error.from("'{section}' cannot be the name of a section"))
+		}
+
+		if !is_entry_name(name)
+		{
+			return Err(Error.from("'{name}' cannot be a name in an INI file"))
+		}
+
+		if !is_single_line(value)
+		{
+			return Err(Error.from("the value of '{name}' has more than one line"))
+		}
+
+		let place = self.add_section(section)
+		self.set_entry(place, name, value)
+		return Ok()
+	}
+
+	mut fn remove(section: str, name: str) -> bool
+	{
+		let place = self.find_section(section)
+		if place < 0
+		{
+			return false
+		}
+
+		let entry = self.find_entry(place, name)
+		if entry < 0
+		{
+			return false
+		}
+
+		self.sections[place].entries.remove(entry)
+		return true
+	}
+
+	mut fn remove_section(section: str) -> bool
+	{
+		let place = self.find_section(section)
+		if place < 0
+		{
+			return false
+		}
+
+		self.sections.remove(place)
+		return true
+	}
+
+	fn to_string() -> String
+	{
+		var output = String()
+		for section in self.sections
+		{
+			if section.name.len == 0
+			{
+				write_entries(mut output, section.entries)
+			}
+		}
+
+		for section in self.sections
+		{
+			if section.name.len > 0
+			{
+				if output.len > 0
+				{
+					output.add("\n")
+				}
+
+				output.add("[{section.name}]\n")
+				write_entries(mut output, section.entries)
+			}
+		}
+
+		return output
+	}
+
+	private fn find_section(name: str) -> int
+	{
+		for index, section in self.sections
+		{
+			if section.name == name
+			{
+				return index
+			}
+		}
+
+		return -1
+	}
+
+	private fn find_entry(section: int, name: str) -> int
+	{
+		for index, entry in self.sections[section].entries
+		{
+			if entry.name == name
+			{
+				return index
+			}
+		}
+
+		return -1
+	}
+
+	private mut fn add_section(name: str) -> int
+	{
+		let place = self.find_section(name)
+		if place >= 0
+		{
+			return place
+		}
+
+		self.sections.add(IniSection(name: String.from(name), entries: List<IniEntry>()))
+		return self.sections.len - 1
+	}
+
+	private mut fn set_entry(section: int, name: str, value: str)
+	{
+		let entry = self.find_entry(section, name)
+		if entry >= 0
+		{
+			self.sections[section].entries[entry].value = String.from(value)
+			return
+		}
+
+		self.sections[section].entries.add(IniEntry(name: String.from(name), value: String.from(value)))
+	}
+}
+
+private fn is_comment(text: str) -> bool => text.len > 0 && COMMENT_MARKS.contains(text[..1])
+
+private fn is_single_line(text: str) -> bool => !text.contains("\n") && !text.contains("\r")
+
+private fn is_section_name(text: str) -> bool => is_single_line(text) && text.trim().len == text.len
+
+private fn is_entry_name(text: str) -> bool
+{
+	if text.is_empty() || is_comment(text) || text.starts_with("[") || text.contains("=")
+	{
+		return false
+	}
+
+	return is_single_line(text) && text.trim().len == text.len && !text.starts_with(BYTE_ORDER_MARK)
+}
+
+private fn is_quoted(text: str) -> bool => text.len >= 2 && text.starts_with("\"") && text.ends_with("\"")
+
+private fn remove_quotes(text: str) -> str => if is_quoted(text) { text[1..text.len - 1] } else { text }
+
+private fn write_entries(mut output: String, entries: []IniEntry)
+{
+	for entry in entries
+	{
+		if is_quoted(entry.value) || entry.value.trim().len != entry.value.len
+		{
+			output.add("{entry.name} = \"{entry.value}\"\n")
+		}
+		else
+		{
+			output.add("{entry.name} = {entry.value}\n")
+		}
+	}
+}
+
+test "reads sections, comments and quotes"
+{
+	let ini = Ini.parse("\u{FEFF}top = 1\r\n; note\r\n[Window]\r\ntitle = \" My game \"\r\npath=C:\\new=1\r\n# note\r\nempty =\r\n").unwrap()
+	assert(ini.get("", "top").unwrap() == "1")
+	assert(ini.get("Window", "title").unwrap() == " My game ")
+	assert(ini.get("Window", "path").unwrap() == "C:\\new=1")
+	assert(ini.get("Window", "empty").unwrap() == "")
+	assert(ini.get("Window", "other").is_none())
+	assert(ini.get("Other", "title").is_none())
+	assert(!ini.has_section("Other"))
+}
+
+test "joins repeated sections and keeps the last value"
+{
+	let ini = Ini.parse("[a]\nx = 1\n[b]\ny = 2\n[a]\nx = 3\nz = 4").unwrap()
+	assert(ini.to_string() == "[a]\nx = 3\nz = 4\n\n[b]\ny = 2\n")
+}
+
+test "names the line with a mistake"
+{
+	assert(Ini.parse("[a]\nx = 1\n[b").get_error().message == "line 3: a section needs ']' at the end")
+	assert(Ini.parse("[").is_error())
+	assert(Ini.parse("[a]\nword").get_error().message == "line 2: expected 'name = value'")
+	assert(Ini.parse("= 1").is_error())
+}
+
+test "changes and writes a file that reads the same"
+{
+	var ini = Ini()
+	assert(ini.set("Window", "title", " spaces ").is_ok())
+	assert(ini.set("Window", "quoted", "\"text\"").is_ok())
+	assert(ini.set("Window", "width", "800").is_ok())
+	assert(ini.set("Window", "width", "1024").is_ok())
+	assert(ini.set("", "version", "1").is_ok())
+	let text = ini.to_string()
+	assert(text == "version = 1\n\n[Window]\ntitle = \" spaces \"\nquoted = \"\"text\"\"\nwidth = 1024\n")
+	let copy = Ini.parse(text).unwrap()
+	assert(copy.to_string() == text)
+	assert(copy.get("Window", "quoted").unwrap() == "\"text\"")
+}
+
+test "removes names and sections"
+{
+	var ini = Ini.parse("[a]\nx = 1\ny = 2\n[b]\nz = 3").unwrap()
+	assert(ini.remove("a", "x"))
+	assert(!ini.remove("a", "x"))
+	assert(ini.remove_section("b"))
+	assert(!ini.remove_section("b"))
+	assert(ini.to_string() == "[a]\ny = 2\n")
+}
+
+test "refuses text that would break the file"
+{
+	var ini = Ini()
+	assert(ini.set("a\n[b", "x", "1").is_error())
+	assert(ini.set("a", "x=y", "1").is_error())
+	assert(ini.set("a", ";x", "1").is_error())
+	assert(ini.set("a", "", "1").is_error())
+	assert(ini.set("a", "x", "1\ny = 2").is_error())
+	assert(ini.to_string() == "")
+}
