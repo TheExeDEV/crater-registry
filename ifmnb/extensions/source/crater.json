@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/TheExeDEV/crater/main/schemas/crater.schema.json",
+
+  "name": "ifmnb/extensions",
+  "version": "0.1.0",
+  "description": "A set of extensions for the Luau standard libraries.",
+  "authors": ["IFMNB"],
+  "license": "MPLv2",
+  "keywords": ["extension", "universal", "library"],
+  "repository": "https://github.com/IFMNB/luau-algorithm",
+
+  "registry": ["/home/ifmnb/Git/local_reg", "crater"],
+  "registries": {},
+  "can_publish": true,
+  "import_to": "shared",
+  "package_root": "build/out",
+
+  "path_to_main": "",
+  "path_to_definition_files": [],
+  "package_files": { "exclude": [], "allow": [] },
+  "publish_also_in": "crater",
+
+  "import_client": [],
+  "import_server": [],
+  "import_develop": [],
+  "import_relative": ["ifmnb/type-base^"],
+
+
+  "overrides": [],
+  "workspace": [],
+  "scripts": {},
+  "tools": {},
+  "package_scripts": { "block": false, "allow": [] },
+
+  "monorepository-elements": {},
+  "interface": false,
+  "realized_interfaces": [],
+
+  "relative": ""
+}

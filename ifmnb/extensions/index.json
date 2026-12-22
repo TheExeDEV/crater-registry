@@ -1,0 +1,61 @@
+{
+  "name": "ifmnb/extensions",
+  "versions": [
+    {
+      "version": "0.1.0",
+      "sha256": "8ec75860cd8de3cd4707564b1226c7ec18b3ae91c124ad5e0ea8a5e5d2bd2f35",
+      "published_at": "2026-12-03T17:07:22.0854176+00:00",
+      "manifest": {
+        "name": "ifmnb/extensions",
+        "authors": [
+          "IFMNB"
+        ],
+        "description": "A set of extensions for the Luau standard libraries.",
+        "license": "MPLv2",
+        "version": "0.1.0",
+        "keywords": [
+          "extension",
+          "universal",
+          "library"
+        ],
+        "registry": [
+          "/home/ifmnb/Git/local_reg",
+          "crater"
+        ],
+        "repository": "https://github.com/IFMNB/luau-algorithm",
+        "publish_also_in": "crater",
+        "can_publish": true,
+        "registries": {},
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_relative": [
+          "ifmnb/type-base^"
+        ],
+        "relative": "",
+        "package_root": "build/out",
+        "overrides": [],
+        "workspace": [],
+        "scripts": {},
+        "tools": {},
+        "package_scripts": {
+          "block": false,
+          "allow": []
+        },
+        "package_files": {
+          "exclude": [],
+          "allow": []
+        },
+        "monorepository-elements": {},
+        "interface": false,
+        "realized_interfaces": [],
+        "$schema": "https://raw.githubusercontent.com/TheExeDEV/crater/main/schemas/crater.schema.json"
+      },
+      "scripts": [],
+      "notes": "### Added\n- Initial release of Luau extensions modules\n- `bbuffer` module with `max_int_32` and `max_uint_32` constants\n- `vvector` module with vector utility functions:\n  - `transform(...)` - Transform values into vectors\n  - `is_float(...)` - Check if vector has float components\n  - `is_nan(...)` - Check for NaN components in vector\n  - `is_inf(...)` - Check for infinite components in vector\n  - `is_finite(...)` - Check if vector is finite/valid\n  - `is_vector(...)` - Check if value is a vector\n- `ttable` module with comprehensive table utilities:\n  - `analyze()` - Table statistics and analysis\n  - `combine()` - Merge tables with conflict resolution\n  - `copy()` / `scan()` - Deep copy with/without metatable\n  - `fix()` / `fixed()` - Remove holes from arrays\n  - `holes()` / `dump()` - Hole detection and listing\n  - `find()` - Universal value search\n  - `equals()` / `same()` / `conflictable()` - Table comparison\n  - `toggle()` / `frem()` - Array element manipulation\n  - `pickof()` / `pickdo()` / `pickmap()` - Key value extraction\n  - `putmap()` / `putdo()` - Lazy memoization utilities\n  - `moddo()` / `write()` - Table modification\n  - `readv()` / `readk()` - Value and key reading"
+    }
+  ]
+}
