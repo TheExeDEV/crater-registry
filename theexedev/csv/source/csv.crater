@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/csv"
+version = "0.0.1"
+type = "package"
+description = "Read and write CSV tables"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["csv", "table", "data"]
+registry = "crater"
+publish = true

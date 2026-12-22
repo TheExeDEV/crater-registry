@@ -1,0 +1,315 @@
+private const BYTE_ORDER_MARK: str = "\u{FEFF}"
+
+struct Table
+{
+	headers: List<String>
+	rows: List<List<String>>
+
+	static fn from(names: []str) -> Table
+	{
+		var output = Table()
+		for name in names
+		{
+			output.headers.add(String.from(name))
+		}
+
+		return output
+	}
+
+	static fn parse(text: str, separator: u8 = ',') -> Result<Table, Error>
+	{
+		var rows = parse_rows(text, separator)?
+		if rows.is_empty()
+		{
+			return Err(Error.from("the table has no header row"))
+		}
+
+		let headers = rows.remove(0)
+		for index, row in rows
+		{
+			if row.len != headers.len
+			{
+				return Err(Error.from("row {index + 1} has {row.len} cells instead of {headers.len}"))
+			}
+		}
+
+		return Ok(Table(headers: headers, rows: rows))
+	}
+
+	fn find_column(name: str) -> int
+	{
+		for index, header in self.headers
+		{
+			if header == name
+			{
+				return index
+			}
+		}
+
+		return -1
+	}
+
+	fn get(row: int, column: str) -> str?
+	{
+		let place = self.find_column(column)
+		if place < 0 || row < 0 || row >= self.rows.len
+		{
+			return null
+		}
+
+		return Some(self.rows[row][place])
+	}
+
+	mut fn add(cells: []str) -> Result<void, Error>
+	{
+		if cells.len != self.headers.len
+		{
+			return Err(Error.from("the row has {cells.len} cells instead of {self.headers.len}"))
+		}
+
+		var row = List<String>.with_capacity(cells.len)
+		for cell in cells
+		{
+			row.add(String.from(cell))
+		}
+
+		self.rows.add(row)
+		return Ok()
+	}
+
+	fn write(separator: u8 = ',') -> String
+	{
+		var output = String()
+		write_row(mut output, self.headers, separator)
+		for row in self.rows
+		{
+			write_row(mut output, row, separator)
+		}
+
+		return output
+	}
+
+	fn to_string() -> String => self.write()
+}
+
+fn parse_rows(text: str, separator: u8 = ',') -> Result<List<List<String>>, Error>
+{
+	var reader = RowReader(text: text, separator: separator, line: 1)
+	if text.starts_with(BYTE_ORDER_MARK)
+	{
+		reader.position = BYTE_ORDER_MARK.len
+	}
+
+	var rows = List<List<String>>()
+	while reader.position < text.len
+	{
+		if !reader.skip_line_end()
+		{
+			rows.add(reader.read_row()?)
+		}
+	}
+
+	return Ok(rows)
+}
+
+fn write_rows(rows: []List<String>, separator: u8 = ',') -> String
+{
+	var output = String()
+	for row in rows
+	{
+		write_row(mut output, row, separator)
+	}
+
+	return output
+}
+
+private struct RowReader
+{
+	text: str
+	separator: u8
+	position: int
+	line: int
+
+	mut fn skip_line_end() -> bool
+	{
+		let rest = self.text[self.position..]
+		let length = if rest.starts_with("\r\n") { 2 } else if rest.starts_with("\n") || rest.starts_with("\r") { 1 } else { 0 }
+		if length == 0
+		{
+			return false
+		}
+
+		self.position += length
+		self.line += 1
+		return true
+	}
+
+	mut fn read_row() -> Result<List<String>, Error>
+	{
+		var row = List<String>()
+		loop
+		{
+			row.add(self.read_cell()?)
+			if self.position >= self.text.len || self.skip_line_end()
+			{
+				return Ok(row)
+			}
+
+			if self.text[self.position] != self.separator
+			{
+				return Err(Error.from("line {self.line}: unexpected text after a quoted cell"))
+			}
+
+			self.position += 1
+		}
+	}
+
+	mut fn read_cell() -> Result<String, Error>
+	{
+		if self.position < self.text.len && self.text[self.position] == '"'
+		{
+			return self.read_quoted()
+		}
+
+		let start = self.position
+		while self.position < self.text.len && !is_cell_end(self.text[self.position], self.separator)
+		{
+			self.position += 1
+		}
+
+		return Ok(String.from(self.text[start..self.position]))
+	}
+
+	mut fn read_quoted() -> Result<String, Error>
+	{
+		let start = self.line
+		var output = String()
+		self.position += 1
+		while self.position < self.text.len
+		{
+			let code = self.text[self.position]
+			self.position += 1
+			if code == '"'
+			{
+				if self.position >= self.text.len || self.text[self.position] != '"'
+				{
+					return Ok(output)
+				}
+
+				self.position += 1
+			}
+
+			if code == '\n'
+			{
+				self.line += 1
+			}
+
+			output.add_byte(code)
+		}
+
+		return Err(Error.from("line {start}: the quotes are never closed"))
+	}
+}
+
+private fn is_cell_end(code: u8, separator: u8) -> bool => code == separator || code == '\n' || code == '\r'
+
+private fn needs_quotes(cell: str, separator: u8) -> bool
+{
+	for code in cell
+	{
+		if code == '"' || is_cell_end(code, separator)
+		{
+			return true
+		}
+	}
+
+	return cell.starts_with(BYTE_ORDER_MARK)
+}
+
+private fn write_row(mut output: String, row: []String, separator: u8)
+{
+	if row.len == 1 && row[0].len == 0
+	{
+		output.add("\"\"\r\n")
+		return
+	}
+
+	for index, cell in row
+	{
+		if index > 0
+		{
+			output.add_byte(separator)
+		}
+
+		if needs_quotes(cell, separator)
+		{
+			output.add_byte('"')
+			output.add(cell.replace("\"", "\"\""))
+			output.add_byte('"')
+		}
+		else
+		{
+			output.add(cell)
+		}
+	}
+
+	output.add("\r\n")
+}
+
+test "reads plain and quoted cells"
+{
+	let rows = parse_rows("a,b,c\r\n1,\"x, \"\"y\"\"\",\n\n\"two\nlines\",,3").unwrap()
+	assert(rows.len == 3)
+	assert(rows[0].join("|") == "a|b|c")
+	assert(rows[1].join("|") == "1|x, \"y\"|")
+	assert(rows[2].join("|") == "two\nlines||3")
+}
+
+test "reads other separators and a byte order mark"
+{
+	let rows = parse_rows("\u{FEFF}a;b\n1,5;2", ';').unwrap()
+	assert(rows[0][0] == "a")
+	assert(rows[1].join("|") == "1,5|2")
+	assert(parse_rows("").unwrap().is_empty())
+	assert(parse_rows("a,").unwrap()[0].len == 2)
+}
+
+test "names the line with a mistake"
+{
+	assert(parse_rows("a\n\"b\nc").get_error().message == "line 2: the quotes are never closed")
+	assert(parse_rows("a\n\"b\"c").get_error().message == "line 2: unexpected text after a quoted cell")
+	assert(parse_rows("\"a\nb\"\n\"c\"d").get_error().message == "line 3: unexpected text after a quoted cell")
+}
+
+test "finds cells by the name of the column"
+{
+	let table = Table.parse("name,age\nAnn,30\nBob,41").unwrap()
+	assert(table.rows.len == 2)
+	assert(table.get(1, "name").unwrap() == "Bob")
+	assert(table.get(0, "age").unwrap().to_int().unwrap() == 30)
+	assert(table.get(0, "city").is_none())
+	assert(table.get(2, "name").is_none())
+	assert(Table.parse("").is_error())
+	assert(Table.parse("a,b\n1,2\n3").get_error().message == "row 2 has 1 cells instead of 2")
+}
+
+test "writes a table that reads the same"
+{
+	var table = Table.from(["name", "note"])
+	assert(table.add(["Ann", "says \"hi\", twice"]).is_ok())
+	assert(table.add(["", "two\r\nlines"]).is_ok())
+	assert(table.add(["one"]).is_error())
+	let text = table.to_string()
+	assert(text == "name,note\r\nAnn,\"says \"\"hi\"\", twice\"\r\n,\"two\r\nlines\"\r\n")
+	let copy = Table.parse(text).unwrap()
+	assert(copy.to_string() == text)
+	assert(copy.get(1, "note").unwrap() == "two\r\nlines")
+	assert(table.write('\t').starts_with("name\tnote\r\n"))
+}
+
+test "keeps rows with one empty cell"
+{
+	let text = write_rows(parse_rows("a\n\"\"\nb").unwrap())
+	assert(text == "a\r\n\"\"\r\nb\r\n")
+	assert(parse_rows(text).unwrap().len == 3)
+}

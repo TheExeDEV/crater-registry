@@ -1,0 +1,43 @@
+{
+  "name": "theexedev/csv",
+  "versions": [
+    {
+      "version": "0.0.1",
+      "sha256": "466d9a9a15574a70444f0bdb068a12345c5494eb006c5c7a2d5203a0f33f538a",
+      "published_at": "2026-12-22T13:41:37.8475606+00:00",
+      "manifest": {
+        "name": "theexedev/csv",
+        "authors": [
+          "TheExe"
+        ],
+        "description": "Read and write CSV tables",
+        "license": "MIT",
+        "version": "0.0.1",
+        "keywords": [
+          "csv",
+          "table",
+          "data"
+        ],
+        "registry": "crater",
+        "repository": "",
+        "publish_also_in": [],
+        "can_publish": true,
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_skid": [],
+        "skid": {
+          "type": "package"
+        },
+        "import_relative": [],
+        "relative": "",
+        "overrides": []
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- Reading and writing CSV, with or without a header row."
+    }
+  ]
+}
