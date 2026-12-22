@@ -1,0 +1,1224 @@
+private const STEP_LIMIT: int = 100000
+private const REPEAT_LIMIT: int = 1000
+private const DEPTH_LIMIT: int = 200
+private const LAST_CODE: u32 = 0x10FFFF
+private const BROKEN_CODE: u32 = 0xFFFFFFFF
+private const UNLIMITED: int = -1
+private const SPECIAL_CODES: str = "\\^$.|?*+()[]\{\}"
+private const PLAIN_ESCAPES: str = "-/\"' #&~,:;<=>@%!`"
+private const DIGITS: [2]u32 = [48, 57]
+private const SPACES: [4]u32 = [9, 13, 32, 32]
+private const WORDS: [8]u32 = [48, 57, 65, 90, 95, 95, 97, 122]
+private const CASES: [24]u32 = [
+	0x41, 0x5A, 32,
+	0xC0, 0xD6, 32,
+	0xD8, 0xDE, 32,
+	0x391, 0x3A1, 32,
+	0x3A3, 0x3A9, 32,
+	0x400, 0x40F, 80,
+	0x410, 0x42F, 32,
+	0x531, 0x556, 48,
+]
+
+private struct CodeRange
+{
+	first: u32
+	last: u32
+}
+
+private struct CodeSet
+{
+	ranges: List<CodeRange>
+	is_negated: bool
+
+	fn has(code: u32, is_any_case: bool) -> bool
+	{
+		if code == BROKEN_CODE
+		{
+			return self.is_negated
+		}
+
+		let is_found = self.find(code) || (is_any_case && self.find(swap_case(code)))
+		return is_found != self.is_negated
+	}
+
+	fn clone() -> CodeSet => CodeSet(ranges: self.ranges.clone(), is_negated: self.is_negated)
+
+	private fn find(code: u32) -> bool
+	{
+		for range in self.ranges
+		{
+			if code >= range.first && code <= range.last
+			{
+				return true
+			}
+		}
+
+		return false
+	}
+}
+
+private enum Node
+{
+	Empty
+	Codes(set: int)
+	TextStart
+	TextEnd
+	WordEdge(is_edge: bool)
+	Group(slot: int, child: int)
+	Join(children: List<int>)
+	Choice(children: List<int>)
+	Repeat(child: int, least: int, most: int, is_lazy: bool)
+}
+
+private enum Step
+{
+	Codes(set: int)
+	Split(first: int, second: int)
+	Jump(target: int)
+	Save(slot: int)
+	TextStart
+	TextEnd
+	WordEdge(is_edge: bool)
+	Done
+}
+
+struct RegexOptions
+{
+	is_any_case: bool
+	is_multiline: bool
+	is_dot_all: bool
+}
+
+struct MatchGroup
+{
+	start: int
+	end: int
+	text: String
+
+	fn is_found() -> bool => self.start >= 0
+}
+
+struct Match
+{
+	start: int
+	end: int
+	text: String
+	groups: List<MatchGroup>
+	names: List<String>
+
+	fn get(name: str) -> str?
+	{
+		for index in 1..self.names.len
+		{
+			if self.names[index] == name && self.groups[index].is_found()
+			{
+				return Some(self.groups[index].text[..])
+			}
+		}
+
+		return null
+	}
+}
+
+struct Regex
+{
+	private steps: List<Step>
+	private sets: List<CodeSet>
+	private names: List<String>
+	private options: RegexOptions
+
+	static fn create(pattern: str, options: RegexOptions = RegexOptions()) -> Result<Regex, Error>
+	{
+		var parser = PatternParser(text: pattern, options: options)
+		let root = parser.read_all()?
+		var writer = StepWriter()
+		writer.add_node(parser.nodes, root)?
+		writer.add_step(Step.Done)?
+		return Ok(Regex(steps: writer.steps.clone(), sets: parser.sets.clone(), names: parser.names.clone(), options: parser.options))
+	}
+
+	fn is_match(text: str) -> bool => self.search(text, 0, 0).is_some()
+
+	fn find(text: str, start: int = 0) -> Match?
+	{
+		let slots = self.search(text, start, self.names.len * 2)
+		if slots.is_none()
+		{
+			return null
+		}
+
+		return Some(self.make_match(text, slots.unwrap()))
+	}
+
+	fn find_all(text: str) -> List<Match>
+	{
+		var matches = List<Match>()
+		var position = 0
+		while position <= text.len
+		{
+			let found = self.find(text, position)
+			if found.is_none()
+			{
+				break
+			}
+
+			let item = found.unwrap()
+			position = if item.end > item.start { item.end } else { item.end + get_code_size(text, item.end) }
+			matches.add(item)
+		}
+
+		return matches
+	}
+
+	fn replace(text: str, template: str) -> String
+	{
+		return self.replace_with(text, fn(item) => fill_template(template, item))
+	}
+
+	fn replace_with(text: str, change: fn(Match) -> String) -> String
+	{
+		var output = String()
+		var position = 0
+		let matches = self.find_all(text)
+		for item in matches
+		{
+			output.add(text[position..item.start])
+			output.add(change(item))
+			position = item.end
+		}
+
+		output.add(text[position..])
+		return output
+	}
+
+	fn split(text: str) -> List<String>
+	{
+		var parts = List<String>()
+		var position = 0
+		let matches = self.find_all(text)
+		for item in matches
+		{
+			if item.end == item.start && (item.start == 0 || item.start == text.len)
+			{
+				continue
+			}
+
+			parts.add(String.from(text[position..item.start]))
+			position = item.end
+		}
+
+		parts.add(String.from(text[position..]))
+		return parts
+	}
+
+	private fn make_match(text: str, slots: []int) -> Match
+	{
+		var groups = List<MatchGroup>()
+		for index in 0..self.names.len
+		{
+			let start = slots[index * 2]
+			let end = slots[index * 2 + 1]
+			let is_found = start >= 0 && end >= 0
+			groups.add(MatchGroup(
+				start: if is_found { start } else { -1 },
+				end: if is_found { end } else { -1 },
+				text: if is_found { String.from(text[start..end]) } else { String() }))
+		}
+
+		return Match(start: slots[0], end: slots[1], text: String.from(text[slots[0]..slots[1]]), groups: groups, names: self.names.clone())
+	}
+
+	private fn search(text: str, start: int, slot_count: int) -> List<int>?
+	{
+		assert(start >= 0 && start <= text.len, "the start is outside of the text")
+		var current = ThreadList.create(self.steps.len, slot_count)
+		var next = ThreadList.create(self.steps.len, slot_count)
+		var found: List<int>? = null
+		var position = start
+		loop
+		{
+			if found.is_none()
+			{
+				current.add_slots_for_start()
+				self.follow(mut current, 0, text, position)
+			}
+
+			if current.order.len == 0 && found.is_some()
+			{
+				return found
+			}
+
+			let is_end = position >= text.len
+			let code = if is_end { 0 as u32 } else { get_code(text, position) }
+			let after = if is_end { position + 1 } else { position + get_code_size(text, position) }
+			for thread in 0..current.order.len
+			{
+				let index = current.order[thread]
+				var is_done = false
+				match self.steps[index]
+				{
+					Codes(set) =>
+					{
+						if !is_end && self.sets[set].has(code, self.options.is_any_case)
+						{
+							next.load_slots(current, index)
+							self.follow(mut next, index + 1, text, after)
+						}
+					}
+					Done => is_done = true
+					else => is_done = false
+				}
+
+				if is_done
+				{
+					found = Some(current.get_slots(index).to_list())
+					break
+				}
+			}
+
+			if is_end
+			{
+				return found
+			}
+
+			swap(mut current, mut next)
+			next.clear()
+			position = after
+		}
+	}
+
+	private fn follow(mut threads: ThreadList, first: int, text: str, position: int)
+	{
+		threads.pending.add(Visit(step: first, slot: -1, value: 0))
+		loop
+		{
+			let taken = threads.pending.pop()
+			if taken.is_none()
+			{
+				return
+			}
+
+			let visit = taken.unwrap()
+			if visit.slot >= 0
+			{
+				threads.slots[visit.slot] = visit.value
+				continue
+			}
+
+			let index = visit.step
+			if threads.marks[index] == threads.mark
+			{
+				continue
+			}
+
+			threads.marks[index] = threads.mark
+			match self.steps[index]
+			{
+				Jump(target) => threads.visit(target)
+				Split(first, second) =>
+				{
+					threads.visit(second)
+					threads.visit(first)
+				}
+				Save(slot) => threads.save(slot, position, index + 1)
+				TextStart =>
+				{
+					if position == 0 || (self.options.is_multiline && text[position - 1] == '\n')
+					{
+						threads.visit(index + 1)
+					}
+				}
+				TextEnd =>
+				{
+					if position == text.len || (self.options.is_multiline && text[position] == '\n')
+					{
+						threads.visit(index + 1)
+					}
+				}
+				WordEdge(is_edge) =>
+				{
+					if is_word_edge(text, position) == is_edge
+					{
+						threads.visit(index + 1)
+					}
+				}
+				else => threads.keep(index)
+			}
+		}
+	}
+}
+
+private struct Visit
+{
+	step: int
+	slot: int
+	value: int
+}
+
+private struct ThreadList
+{
+	order: List<int>
+	marks: List<int>
+	mark: int
+	slots: List<int>
+	saved: List<int>
+	pending: List<Visit>
+
+	static fn create(step_count: int, slot_count: int) -> ThreadList
+	{
+		var threads = ThreadList(mark: 1)
+		threads.marks.resize(step_count, 0)
+		threads.slots.resize(slot_count, -1)
+		threads.saved.resize(step_count * slot_count, -1)
+		return threads
+	}
+
+	fn get_slots(step: int) -> []int => self.saved[step * self.slots.len..(step + 1) * self.slots.len]
+
+	mut fn clear()
+	{
+		self.order.clear()
+		self.mark += 1
+	}
+
+	mut fn add_slots_for_start()
+	{
+		for index in 0..self.slots.len
+		{
+			self.slots[index] = -1
+		}
+	}
+
+	mut fn load_slots(other: ThreadList, step: int)
+	{
+		let source = other.get_slots(step)
+		for index in 0..source.len
+		{
+			self.slots[index] = source[index]
+		}
+	}
+
+	mut fn visit(step: int)
+	{
+		self.pending.add(Visit(step: step, slot: -1, value: 0))
+	}
+
+	mut fn save(slot: int, position: int, next: int)
+	{
+		if slot < self.slots.len
+		{
+			self.pending.add(Visit(step: 0, slot: slot, value: self.slots[slot]))
+			self.slots[slot] = position
+		}
+
+		self.visit(next)
+	}
+
+	mut fn keep(step: int)
+	{
+		self.order.add(step)
+		let target = self.get_slots(step)
+		for index in 0..target.len
+		{
+			target[index] = self.slots[index]
+		}
+	}
+}
+
+private struct StepWriter
+{
+	steps: List<Step>
+
+	mut fn add_step(step: Step) -> Result<int, Error>
+	{
+		if self.steps.len >= STEP_LIMIT
+		{
+			return Err(Error.from("the pattern is too large"))
+		}
+
+		self.steps.add(step)
+		return Ok(self.steps.len - 1)
+	}
+
+	mut fn add_node(nodes: []Node, index: int) -> Result<int, Error>
+	{
+		let start = self.steps.len
+		match nodes[index]
+		{
+			Empty => {}
+			Codes(set) => self.add_step(Step.Codes(set))?
+			TextStart => self.add_step(Step.TextStart)?
+			TextEnd => self.add_step(Step.TextEnd)?
+			WordEdge(is_edge) => self.add_step(Step.WordEdge(is_edge))?
+			Group(slot, child) =>
+			{
+				self.add_step(Step.Save(slot * 2))?
+				self.add_node(nodes, child)?
+				self.add_step(Step.Save(slot * 2 + 1))?
+			}
+			Join(children) =>
+			{
+				for child in children
+				{
+					self.add_node(nodes, child)?
+				}
+			}
+			Choice(children) => self.add_choice(nodes, children)?
+			Repeat(child, least, most, is_lazy) => self.add_repeat(nodes, child, least, most, is_lazy)?
+		}
+
+		return Ok(self.steps.len - start)
+	}
+
+	private mut fn add_choice(nodes: []Node, children: []int) -> Result<int, Error>
+	{
+		var ends = List<int>()
+		for index, child in children
+		{
+			if index == children.len - 1
+			{
+				self.add_node(nodes, child)?
+				break
+			}
+
+			let split = self.add_step(Step.Done)?
+			self.add_node(nodes, child)?
+			ends.add(self.add_step(Step.Done)?)
+			self.steps[split] = Step.Split(split + 1, self.steps.len)
+		}
+
+		for end in ends
+		{
+			self.steps[end] = Step.Jump(self.steps.len)
+		}
+
+		return Ok(0)
+	}
+
+	private mut fn add_repeat(nodes: []Node, child: int, least: int, most: int, is_lazy: bool) -> Result<int, Error>
+	{
+		for count in 0..least
+		{
+			if self.add_node(nodes, child)? == 0
+			{
+				return Ok(0)
+			}
+		}
+
+		if most == UNLIMITED
+		{
+			let split = self.add_step(Step.Done)?
+			self.add_node(nodes, child)?
+			self.add_step(Step.Jump(split))?
+			self.steps[split] = make_split(split + 1, self.steps.len, is_lazy)
+			return Ok(0)
+		}
+
+		var splits = List<int>()
+		for count in least..most
+		{
+			splits.add(self.add_step(Step.Done)?)
+			self.add_node(nodes, child)?
+		}
+
+		for split in splits
+		{
+			self.steps[split] = make_split(split + 1, self.steps.len, is_lazy)
+		}
+
+		return Ok(0)
+	}
+}
+
+private fn make_split(body: int, end: int, is_lazy: bool) -> Step => if is_lazy { Step.Split(end, body) } else { Step.Split(body, end) }
+
+private struct PatternParser
+{
+	text: str
+	options: RegexOptions
+	position: int
+	depth: int
+	nodes: List<Node>
+	sets: List<CodeSet>
+	names: List<String>
+
+	fn make_error(reason: str) -> Error => Error.from("{reason} at position {self.position}")
+	fn is_end() -> bool => self.position >= self.text.len
+	fn get_next() -> u8 => if self.is_end() { 0 } else { self.text[self.position] }
+
+	mut fn skip(part: str) -> bool
+	{
+		if !self.text[self.position..].starts_with(part)
+		{
+			return false
+		}
+
+		self.position += part.len
+		return true
+	}
+
+	mut fn add_node(own node: Node) -> int
+	{
+		self.nodes.add(node)
+		return self.nodes.len - 1
+	}
+
+	mut fn add_set(own ranges: List<CodeRange>, is_negated: bool = false) -> int
+	{
+		self.sets.add(CodeSet(ranges: ranges, is_negated: is_negated))
+		return self.add_node(Node.Codes(self.sets.len - 1))
+	}
+
+	mut fn read_all() -> Result<int, Error>
+	{
+		self.read_options()
+		self.names.add(String())
+		let child = self.read_choice()?
+		if !self.is_end()
+		{
+			return Err(self.make_error("')' has no '('"))
+		}
+
+		return Ok(self.add_node(Node.Group(0, child)))
+	}
+
+	private mut fn read_options()
+	{
+		let end = self.text.find(")")
+		if !self.text.starts_with("(?") || end < 3
+		{
+			return
+		}
+
+		var options = self.options
+		for code in self.text[2..end]
+		{
+			match code
+			{
+				'i' => options.is_any_case = true
+				'm' => options.is_multiline = true
+				's' => options.is_dot_all = true
+				else => return
+			}
+		}
+
+		self.options = options
+		self.position = end + 1
+	}
+
+	private mut fn read_choice() -> Result<int, Error>
+	{
+		var children = List<int>()
+		children.add(self.read_join()?)
+		while self.skip("|")
+		{
+			children.add(self.read_join()?)
+		}
+
+		return Ok(if children.len == 1 { children[0] } else { self.add_node(Node.Choice(children)) })
+	}
+
+	private mut fn read_join() -> Result<int, Error>
+	{
+		var children = List<int>()
+		while !self.is_end() && self.get_next() != '|' && self.get_next() != ')'
+		{
+			let child = self.read_atom()?
+			children.add(self.read_repeat(child)?)
+		}
+
+		return Ok(if children.len == 0 { self.add_node(Node.Empty) } else { self.add_node(Node.Join(children)) })
+	}
+
+	private mut fn read_repeat(child: int) -> Result<int, Error>
+	{
+		var least = 0
+		var most = UNLIMITED
+		if self.skip("+")
+		{
+			least = 1
+		}
+		else if self.skip("?")
+		{
+			most = 1
+		}
+		else if !self.skip("*") && !self.read_counts(&least, &most)
+		{
+			return Ok(child)
+		}
+
+		if least > REPEAT_LIMIT || most > REPEAT_LIMIT || (most != UNLIMITED && most < least)
+		{
+			return Err(self.make_error("wrong number of repeats"))
+		}
+
+		let is_lazy = self.skip("?")
+		return Ok(self.add_node(Node.Repeat(child, least, most, is_lazy)))
+	}
+
+	private mut fn read_counts(least: *int, most: *int) -> bool
+	{
+		if self.get_next() != '\{'
+		{
+			return false
+		}
+
+		let rest = self.text[self.position + 1..]
+		let end = rest.find("\}")
+		if end < 0
+		{
+			return false
+		}
+
+		let comma = rest[..end].find(",")
+		let first = read_count(if comma < 0 { rest[..end] } else { rest[..comma] })
+		let second = if comma < 0 { first } else if comma == end - 1 { UNLIMITED } else { read_count(rest[comma + 1..end]) }
+		if first < 0 || (second < 0 && comma != end - 1)
+		{
+			return false
+		}
+
+		*least = first
+		*most = second
+		self.position += end + 2
+		return true
+	}
+
+	private mut fn read_atom() -> Result<int, Error>
+	{
+		let start = self.get_next()
+		match start
+		{
+			'(' => return self.read_group()
+			'[' => return self.read_class()
+			'\\' => return self.read_escape()
+			'*', '+', '?' => return Err(self.make_error("there is nothing to repeat"))
+			else => {}
+		}
+
+		if self.skip(".")
+		{
+			let newline = List<CodeRange>.from([CodeRange(first: 10, last: 10)])
+			return Ok(self.add_set(if self.options.is_dot_all { List<CodeRange>() } else { newline }, true))
+		}
+
+		if self.skip("^")
+		{
+			return Ok(self.add_node(Node.TextStart))
+		}
+
+		if self.skip("$")
+		{
+			return Ok(self.add_node(Node.TextEnd))
+		}
+
+		let code = self.read_code()?
+		return Ok(self.add_set(make_ranges(code)))
+	}
+
+	private mut fn read_group() -> Result<int, Error>
+	{
+		if self.depth >= DEPTH_LIMIT
+		{
+			return Err(self.make_error("too many groups inside each other"))
+		}
+
+		self.position += 1
+		var slot = 0
+		if !self.skip("?:")
+		{
+			slot = self.names.len
+			let name = self.read_group_name()?
+			self.names.add(name)
+		}
+
+		self.depth += 1
+		let child = self.read_choice()?
+		self.depth -= 1
+		if !self.skip(")")
+		{
+			return Err(self.make_error("')' is missing"))
+		}
+
+		return Ok(if slot == 0 { child } else { self.add_node(Node.Group(slot, child)) })
+	}
+
+	private mut fn read_group_name() -> Result<String, Error>
+	{
+		if self.get_next() != '?'
+		{
+			return Ok(String())
+		}
+
+		if !self.skip("?<") && !self.skip("?P<")
+		{
+			return Err(self.make_error("this kind of group is not supported"))
+		}
+
+		let start = self.position
+		while is_word(self.get_next())
+		{
+			self.position += 1
+		}
+
+		let name = self.text[start..self.position]
+		if name.is_empty() || (name[0] >= '0' && name[0] <= '9') || !self.skip(">")
+		{
+			return Err(self.make_error("a group name has letters, digits and '_'"))
+		}
+
+		for other in self.names
+		{
+			if other == name
+			{
+				return Err(self.make_error("two groups are called '{name}'"))
+			}
+		}
+
+		return Ok(String.from(name))
+	}
+
+	private mut fn read_escape() -> Result<int, Error>
+	{
+		if self.skip("\\b")
+		{
+			return Ok(self.add_node(Node.WordEdge(true)))
+		}
+
+		if self.skip("\\B")
+		{
+			return Ok(self.add_node(Node.WordEdge(false)))
+		}
+
+		var ranges = List<CodeRange>()
+		if !self.read_kind(mut ranges)
+		{
+			let code = self.read_code()?
+			ranges = make_ranges(code)
+		}
+
+		return Ok(self.add_set(ranges))
+	}
+
+	private mut fn read_class() -> Result<int, Error>
+	{
+		self.position += 1
+		let is_negated = self.skip("^")
+		var ranges = List<CodeRange>()
+		while !self.skip("]")
+		{
+			if self.is_end()
+			{
+				return Err(self.make_error("']' is missing"))
+			}
+
+			if self.read_kind(mut ranges)
+			{
+				continue
+			}
+
+			let first = self.read_code()?
+			var last = first
+			let rest = self.text[self.position..]
+			if rest.len > 1 && rest[0] == '-' && rest[1] != ']'
+			{
+				self.position += 1
+				last = self.read_code()?
+			}
+
+			if last < first
+			{
+				return Err(self.make_error("the range is upside down"))
+			}
+
+			ranges.add(CodeRange(first: first, last: last))
+		}
+
+		if ranges.len == 0
+		{
+			return Err(self.make_error("the brackets are empty"))
+		}
+
+		return Ok(self.add_set(ranges, is_negated))
+	}
+
+	private mut fn read_kind(mut ranges: List<CodeRange>) -> bool
+	{
+		if self.skip("\\d") { add_known(mut ranges, DIGITS[..]) }
+		else if self.skip("\\D") { add_others(mut ranges, DIGITS[..]) }
+		else if self.skip("\\w") { add_known(mut ranges, WORDS[..]) }
+		else if self.skip("\\W") { add_others(mut ranges, WORDS[..]) }
+		else if self.skip("\\s") { add_known(mut ranges, SPACES[..]) }
+		else if self.skip("\\S") { add_others(mut ranges, SPACES[..]) }
+		else { return false }
+
+		return true
+	}
+
+	private mut fn read_code() -> Result<u32, Error>
+	{
+		if !self.skip("\\")
+		{
+			let code = get_code(self.text, self.position)
+			self.position += get_code_size(self.text, self.position)
+			return if code == BROKEN_CODE { Err(self.make_error("the pattern is not UTF-8")) } else { Ok(code) }
+		}
+
+		let kind = self.get_next()
+		self.position += 1
+		return match kind
+		{
+			'n' => Ok(10)
+			'r' => Ok(13)
+			't' => Ok(9)
+			'f' => Ok(12)
+			'v' => Ok(11)
+			'0' => Ok(0)
+			'x' => self.read_hex(2)
+			'u' => self.read_hex(4)
+			'1'..='9' => Err(self.make_error("references to groups are not supported"))
+			else => self.read_special(kind)
+		}
+	}
+
+	private fn read_special(kind: u8) -> Result<u32, Error>
+	{
+		if (SPECIAL_CODES as []u8).contains(kind) || (PLAIN_ESCAPES as []u8).contains(kind)
+		{
+			return Ok(kind as u32)
+		}
+
+		return Err(self.make_error("unknown escape"))
+	}
+
+	private mut fn read_hex(size: int) -> Result<u32, Error>
+	{
+		var digits = zeroed<str>()
+		if size == 4 && self.skip("\{")
+		{
+			let length = self.text[self.position..].find("\}")
+			if length > 0 && length <= 6
+			{
+				digits = self.text[self.position..self.position + length]
+				self.position += length + 1
+			}
+		}
+		else if self.position + size <= self.text.len
+		{
+			digits = self.text[self.position..self.position + size]
+			self.position += size
+		}
+
+		let value = if digits.len > 0 && digits[0] != '-' && digits[0] != '+' { digits.to_int(16).unwrap_or(-1) } else { -1 }
+		if value < 0 || value > LAST_CODE as int
+		{
+			return Err(self.make_error("wrong character code"))
+		}
+
+		return Ok(value as u32)
+	}
+}
+
+fn escape_regex(text: str) -> String
+{
+	var output = String()
+	for code in text
+	{
+		if (SPECIAL_CODES as []u8).contains(code)
+		{
+			output.add("\\")
+		}
+
+		output.add_byte(code)
+	}
+
+	return output
+}
+
+private fn fill_template(template: str, item: Match) -> String
+{
+	var output = String()
+	var position = 0
+	while position < template.len
+	{
+		let rest = template[position..]
+		if rest.starts_with("$$")
+		{
+			output.add("$")
+			position += 2
+			continue
+		}
+
+		var name = zeroed<str>()
+		var size = 0
+		if rest.starts_with("$\{") && rest.find("\}") > 2
+		{
+			size = rest.find("\}") + 1
+			name = rest[2..size - 1]
+		}
+		else if rest.len > 1 && rest[0] == '$' && rest[1] >= '0' && rest[1] <= '9'
+		{
+			let number = if rest.len > 2 { read_count(rest[1..3]) } else { -1 }
+			size = if number >= 0 && number < item.groups.len { 3 } else { 2 }
+			name = rest[1..size]
+		}
+
+		let group = find_group(item, name)
+		if group < 0
+		{
+			output.add_byte(rest[0])
+			position += 1
+			continue
+		}
+
+		output.add(item.groups[group].text)
+		position += size
+	}
+
+	return output
+}
+
+private fn find_group(item: Match, name: str) -> int
+{
+	if name.is_empty()
+	{
+		return -1
+	}
+
+	for index in 1..item.names.len
+	{
+		if item.names[index] == name
+		{
+			return index
+		}
+	}
+
+	let number = read_count(name)
+	return if number < item.groups.len { number } else { -1 }
+}
+
+private fn read_count(text: str) -> int
+{
+	if text.is_empty() || text.len > 6
+	{
+		return -1
+	}
+
+	var value = 0
+	for code in text
+	{
+		if code < '0' || code > '9'
+		{
+			return -1
+		}
+
+		value = value * 10 + (code - '0') as int
+	}
+
+	return value
+}
+
+private fn make_ranges(code: u32) -> List<CodeRange> => List<CodeRange>.from([CodeRange(first: code, last: code)])
+
+private fn add_known(mut ranges: List<CodeRange>, known: []u32)
+{
+	for index in 0..known.len step 2
+	{
+		ranges.add(CodeRange(first: known[index], last: known[index + 1]))
+	}
+}
+
+private fn add_others(mut ranges: List<CodeRange>, known: []u32)
+{
+	var first: u32 = 0
+	for index in 0..known.len step 2
+	{
+		ranges.add(CodeRange(first: first, last: known[index] - 1))
+		first = known[index + 1] + 1
+	}
+
+	ranges.add(CodeRange(first: first, last: LAST_CODE))
+}
+
+private fn swap_case(code: u32) -> u32
+{
+	for index in 0..CASES.len step 3
+	{
+		let first = CASES[index]
+		let last = CASES[index + 1]
+		let distance = CASES[index + 2]
+		if code >= first && code <= last
+		{
+			return code + distance
+		}
+
+		if code >= first + distance && code <= last + distance
+		{
+			return code - distance
+		}
+	}
+
+	return code
+}
+
+private fn is_word(code: u8) -> bool
+{
+	return (code >= '0' && code <= '9') || (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') || code == '_'
+}
+
+private fn is_word_edge(text: str, position: int) -> bool
+{
+	let is_before = position > 0 && is_word(text[position - 1])
+	let is_after = position < text.len && is_word(text[position])
+	return is_before != is_after
+}
+
+private fn get_code_size(text: str, position: int) -> int
+{
+	if position >= text.len
+	{
+		return 1
+	}
+
+	let first = text[position]
+	let size = match first
+	{
+		0xC2..=0xDF => 2
+		0xE0..=0xEF => 3
+		0xF0..=0xF4 => 4
+		else => 1
+	}
+
+	if position + size > text.len
+	{
+		return 1
+	}
+
+	for index in position + 1..position + size
+	{
+		if text[index] & 0xC0 != 0x80
+		{
+			return 1
+		}
+	}
+
+	return size
+}
+
+private fn get_code(text: str, position: int) -> u32
+{
+	let size = get_code_size(text, position)
+	let first = text[position] as u32
+	if size == 1
+	{
+		return if first < 0x80 { first } else { BROKEN_CODE }
+	}
+
+	var code = first & (0x7F as u32 >> size as u32)
+	for index in position + 1..position + size
+	{
+		code = code << 6 | (text[index] as u32 & 0x3F)
+	}
+
+	return code
+}
+
+private fn find_text(pattern: str, text: str) -> String
+{
+	let regex = Regex.create(pattern).unwrap()
+	let found = regex.find(text)
+	if found.is_none()
+	{
+		return "none"
+	}
+
+	let item = found.unwrap()
+	return "{item.start}:{item.text}"
+}
+
+test "finds text"
+{
+	assert(find_text("b+", "abbbc") == "1:bbb" && find_text("b+?", "abbbc") == "1:b")
+	assert(find_text("a|ab", "ab") == "0:a" && find_text("(?:ab|a)c?", "xab") == "1:ab")
+	assert(find_text("^a.c$", "abc") == "0:abc" && find_text("^a.c$", "a\nc") == "none")
+	assert(find_text("x*", "abc") == "0:" && find_text("", "") == "0:" && find_text("a", "") == "none")
+	assert(find_text("a\{2,3\}", "aaaa") == "0:aaa" && find_text("a\{2\}", "a") == "none" && find_text("a\{2,\}b", "aaaab") == "0:aaaab")
+	assert(find_text("a\{,2\}", "a\{,2\}") == "0:a\{,2\}" && find_text("\\bcat\\b", "concat cat") == "7:cat")
+	assert(find_text("\\Bcat", "cat concat") == "7:cat")
+}
+
+test "reads classes and escapes"
+{
+	assert(find_text("[a-c]+", "xxabcd") == "2:abc" && find_text("[^a-c]+", "abxyc") == "2:xy")
+	assert(find_text("[\\d_-]+", "a1-_2b") == "1:1-_2" && find_text("[^\\d\\s]+", "1 ab") == "2:ab")
+	assert(find_text("\\D+", "12ab3") == "2:ab" && find_text("[\\W]", "ab c") == "2: " && find_text("\\S+", "  ab ") == "2:ab")
+	assert(find_text("\\x41\\u0042\\u\{43\}", "ABC") == "0:ABC" && find_text("\\.\\*\\\\", "a.*\\") == "1:.*\\")
+	assert(find_text("[\\]\\[]+", "a[]") == "1:[]" && find_text("[a\\-z]\\/", "b-/") == "1:-/")
+}
+
+test "works with every language"
+{
+	assert(find_text("^.$", "ю") == "0:ю" && find_text("[а-я]+", "abc где") == "4:где")
+	assert(find_text(".", "\u{1F600}!") == "0:\u{1F600}" && find_text("[^a]", "\u{1F600}") == "0:\u{1F600}")
+	assert(find_text("(?i)ПРИВЕТ, world", "Привет, WORLD") == "0:Привет, WORLD" && find_text("(?i)[^a]", "Ab") == "1:b")
+}
+
+test "reads groups"
+{
+	let regex = Regex.create("(?<key>\\w+)=(\\d+)?(;)?").unwrap()
+	let item = regex.find("  size=;").unwrap()
+	assert(item.get("key").unwrap() == "size" && item.get("other").is_none())
+	assert(item.groups.len == 4 && item.groups[1].start == 2 && item.groups[1].end == 6)
+	assert(!item.groups[2].is_found() && item.groups[3].text == ";")
+	let last = Regex.create("(a|b)*").unwrap().find("aab").unwrap()
+	assert(last.groups[1].text == "b")
+}
+
+test "finds, replaces and splits everything"
+{
+	let numbers = Regex.create("\\d+").unwrap()
+	assert(numbers.find_all("1, 22 and 333").len == 3 && numbers.find("1 2", 1).unwrap().start == 2)
+	assert(numbers.replace("a1b22", "<$0>") == "a<1>b<22>" && numbers.replace("none", "x") == "none")
+	assert(numbers.replace_with("3 4", fn(item) => "{item.text.to_int().unwrap() * 2}") == "6 8")
+	let pair = Regex.create("(?<a>\\w) (\\w)").unwrap()
+	assert(pair.replace("x y", "$2$\{a\}$$1 $9 $") == "yx$1 $9 $")
+	assert(Regex.create(",\\s*").unwrap().split("a, b,,c").join("|") == "a|b||c")
+	assert(Regex.create("").unwrap().split("aю!").join("|") == "a|ю|!" && Regex.create("x*").unwrap().replace("abc", "-") == "-a-b-c-")
+}
+
+test "follows the options"
+{
+	let lines = Regex.create("^\\w+$", RegexOptions(is_multiline: true)).unwrap()
+	assert(lines.find_all("one\ntwo\n").len == 2)
+	assert(find_text("(?s)a.b", "a\nb") == "0:a\nb" && find_text("(?im)^B$", "a\nb") == "2:b")
+}
+
+test "refuses wrong patterns"
+{
+	let patterns = [
+		"(", ")", "a)", "[", "[]", "[b-a]", "*", "a**", "\\", "\\q", "\\1", "(?=a)", "(?<1>a)", "(?<a>b)(?<a>c)", "a\{3,2\}",
+		"a\{9999\}", "\\x4", "\\u\{110000\}", "(?:(?:a\{1000\})\{1000\})",
+	]
+	for pattern in patterns
+	{
+		assert(Regex.create(pattern).is_error(), pattern)
+	}
+
+	assert(Regex.create("(".repeat(100000)).is_error())
+	assert(Regex.create("(?:(?:(?:)\{1000\})\{1000\})\{1000\}").is_ok())
+}
+
+test "stays fast on hard patterns"
+{
+	let text = "a".repeat(5000)
+	assert(!Regex.create("^(a+)+$").unwrap().is_match("{text}!"))
+	assert(!Regex.create("(a|aa)*b").unwrap().is_match(text[..2000]))
+	assert(Regex.create("(a*)*").unwrap().find(text).unwrap().end == 5000)
+}
+
+test "escapes text"
+{
+	assert(escape_regex("1+1=2?") == "1\\+1=2\\?")
+	assert(find_text(escape_regex("a.b*(c)[d]\{2\}^$|\\"), "a.b*(c)[d]\{2\}^$|\\") == "0:a.b*(c)[d]\{2\}^$|\\")
+}

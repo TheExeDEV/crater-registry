@@ -1,0 +1,495 @@
+import Std.Files
+
+private const RESULT_OK: i32 = 0
+private const RESULT_ROW: i32 = 100
+private const RESULT_DONE: i32 = 101
+private const OPEN_READ_ONLY: i32 = 1
+private const OPEN_READ_WRITE: i32 = 2
+private const OPEN_CREATE: i32 = 4
+private const KIND_INTEGER: i32 = 1
+private const KIND_REAL: i32 = 2
+private const KIND_TEXT: i32 = 3
+private const KIND_BLOB: i32 = 4
+private const COPY_DATA: *void = -1 as *void
+private const BUSY_TIMEOUT: i32 = 5000
+private const SIZE_LIMIT: int = 0x7FFFFFFF
+
+private extern "winsqlite3.dll"
+{
+	fn sqlite3_open_v2(path: *u8, database: **void, flags: i32, system: *u8) -> i32
+	fn sqlite3_close_v2(database: *void) -> i32
+	fn sqlite3_busy_timeout(database: *void, time: i32) -> i32
+	fn sqlite3_errmsg(database: *void) -> *u8
+	fn sqlite3_extended_errcode(database: *void) -> i32
+	fn sqlite3_prepare_v2(database: *void, text: *u8, size: i32, statement: **void, rest: **u8) -> i32
+	fn sqlite3_finalize(statement: *void) -> i32
+	fn sqlite3_step(statement: *void) -> i32
+	fn sqlite3_changes(database: *void) -> i32
+	fn sqlite3_total_changes(database: *void) -> i32
+	fn sqlite3_last_insert_rowid(database: *void) -> i64
+	fn sqlite3_get_autocommit(database: *void) -> i32
+	fn sqlite3_bind_parameter_count(statement: *void) -> i32
+	fn sqlite3_bind_null(statement: *void, index: i32) -> i32
+	fn sqlite3_bind_int64(statement: *void, index: i32, value: i64) -> i32
+	fn sqlite3_bind_double(statement: *void, index: i32, value: f64) -> i32
+	fn sqlite3_bind_text(statement: *void, index: i32, text: *u8, size: i32, release: *void) -> i32
+	fn sqlite3_bind_blob(statement: *void, index: i32, data: *void, size: i32, release: *void) -> i32
+	fn sqlite3_bind_zeroblob(statement: *void, index: i32, size: i32) -> i32
+	fn sqlite3_column_count(statement: *void) -> i32
+	fn sqlite3_column_name(statement: *void, column: i32) -> *u8
+	fn sqlite3_column_type(statement: *void, column: i32) -> i32
+	fn sqlite3_column_int64(statement: *void, column: i32) -> i64
+	fn sqlite3_column_double(statement: *void, column: i32) -> f64
+	fn sqlite3_column_text(statement: *void, column: i32) -> *u8
+	fn sqlite3_column_blob(statement: *void, column: i32) -> *u8
+	fn sqlite3_column_bytes(statement: *void, column: i32) -> i32
+}
+
+enum SqlValue
+{
+	Null
+	Integer(value: int)
+	Real(value: f64)
+	Text(value: String)
+	Blob(data: List<u8>)
+
+	static fn from(text: str) -> SqlValue => SqlValue.Text(String.from(text))
+	static fn from_bytes(data: []u8) -> SqlValue => SqlValue.Blob(List<u8>.from(data))
+
+	fn is_null() -> bool
+	{
+		return match self
+		{
+			Null => true
+			else => false
+		}
+	}
+
+	fn get_integer() -> int?
+	{
+		return match self
+		{
+			Integer(value) => Some(value)
+			else => null
+		}
+	}
+
+	fn get_real() -> f64?
+	{
+		return match self
+		{
+			Integer(value) => Some(value as f64)
+			Real(value) => Some(value)
+			else => null
+		}
+	}
+
+	fn get_text() -> str?
+	{
+		return match self
+		{
+			Text(value) => Some(value[..])
+			else => null
+		}
+	}
+
+	fn get_bytes() -> []u8
+	{
+		return match self
+		{
+			Blob(value) => value[..]
+			else => zeroed<[]u8>()
+		}
+	}
+
+	fn to_string() -> String
+	{
+		return match self
+		{
+			Null => String()
+			Integer(value) => "{value}"
+			Real(value) => "{value}"
+			Text(value) => value.clone()
+			Blob(value) => "{value.len} bytes"
+		}
+	}
+}
+
+struct SqlRow
+{
+	names: Shared<List<String>>
+	values: List<SqlValue>
+
+	fn get(name: str) -> *SqlValue
+	{
+		let names = self.names.get()
+		for index in 0..names.len
+		{
+			if (*names)[index] == name
+			{
+				return &self.values[index]
+			}
+		}
+
+		return null
+	}
+
+	fn get_names() -> []String => *self.names.get()
+}
+
+struct Database
+{
+	private handle: *void
+
+	drop
+	{
+		if self.handle != null
+		{
+			sqlite3_close_v2(self.handle)
+		}
+	}
+
+	static fn open(path: str) -> Result<Database, Error> => Database.open_with(path, OPEN_READ_WRITE | OPEN_CREATE)
+	static fn open_read_only(path: str) -> Result<Database, Error> => Database.open_with(path, OPEN_READ_ONLY)
+	static fn open_memory() -> Result<Database, Error> => Database.open_with(":memory:", OPEN_READ_WRITE | OPEN_CREATE)
+
+	private static fn open_with(path: str, flags: i32) -> Result<Database, Error>
+	{
+		if path.contains("\0")
+		{
+			return Err(Error.from("a path cannot contain a zero byte"))
+		}
+
+		var database = Database()
+		let text = "{path}\0"
+		if sqlite3_open_v2(text.data, &database.handle, flags, null) != RESULT_OK
+		{
+			return Err(database.make_error())
+		}
+
+		sqlite3_busy_timeout(database.handle, BUSY_TIMEOUT)
+		return Ok(database)
+	}
+
+	fn run(sql: str, values: []SqlValue = zeroed<[]SqlValue>()) -> Result<int, Error>
+	{
+		let before = sqlite3_total_changes(self.handle)
+		let rows = self.read(sql, values)?
+		return Ok(if sqlite3_total_changes(self.handle) == before { 0 } else { sqlite3_changes(self.handle) as int })
+	}
+
+	fn query(sql: str, values: []SqlValue = zeroed<[]SqlValue>()) -> Result<List<SqlRow>, Error> => self.read(sql, values)
+
+	fn query_one(sql: str, values: []SqlValue = zeroed<[]SqlValue>()) -> Result<SqlRow?, Error>
+	{
+		var rows = self.read(sql, values)?
+		if rows.len == 0
+		{
+			return Ok(null)
+		}
+
+		return Ok(Some(rows.remove(0)))
+	}
+
+	fn run_script(sql: str) -> Result<void, Error>
+	{
+		let none = zeroed<[]SqlValue>()
+		var rest = sql
+		while !rest.trim().is_empty()
+		{
+			var used = 0
+			let statement = self.prepare(rest, &used)?
+			if statement.handle != null
+			{
+				self.read_rows(statement, none)?
+			}
+
+			rest = rest[used..]
+		}
+
+		return Ok()
+	}
+
+	fn run_transaction(body: fn() -> Result<void, Error>) -> Result<void, Error>
+	{
+		self.run("BEGIN IMMEDIATE")?
+		var result = body()
+		if result.is_ok()
+		{
+			let committed = self.run("COMMIT")
+			if committed.is_ok()
+			{
+				return result
+			}
+
+			result = Err(committed.get_error().clone())
+		}
+
+		if sqlite3_get_autocommit(self.handle) == 0
+		{
+			let undone = self.run("ROLLBACK")
+		}
+
+		return result
+	}
+
+	fn get_last_id() -> int => sqlite3_last_insert_rowid(self.handle) as int
+
+	private fn read(sql: str, values: []SqlValue) -> Result<List<SqlRow>, Error>
+	{
+		var used = 0
+		let statement = self.prepare(sql, &used)?
+		if statement.handle == null
+		{
+			return Err(Error.from("there is no SQL statement to run"))
+		}
+
+		var ignored = 0
+		let next = self.prepare(sql[used..], &ignored)?
+		if next.handle != null
+		{
+			return Err(Error.from("only one SQL statement can be run at a time, use run_script for several"))
+		}
+
+		return self.read_rows(statement, values)
+	}
+
+	private fn prepare(sql: str, used: *int) -> Result<Statement, Error>
+	{
+		if sql.len > SIZE_LIMIT
+		{
+			return Err(Error.from("the SQL text is too long"))
+		}
+
+		var statement = Statement()
+		if sql.len == 0
+		{
+			return Ok(statement)
+		}
+
+		var rest: *u8 = null
+		if sqlite3_prepare_v2(self.handle, sql.data, sql.len as i32, &statement.handle, &rest) != RESULT_OK
+		{
+			return Err(self.make_error())
+		}
+
+		*used = rest as int - sql.data as int
+		return Ok(statement)
+	}
+
+	private fn read_rows(statement: Statement, values: []SqlValue) -> Result<List<SqlRow>, Error>
+	{
+		let expected = sqlite3_bind_parameter_count(statement.handle) as int
+		if expected != values.len
+		{
+			return Err(Error.from("the SQL has {expected} parameters, but there are {values.len} values"))
+		}
+
+		for index in 0..values.len
+		{
+			if statement.bind(index + 1, values[index]) != RESULT_OK
+			{
+				return Err(self.make_error())
+			}
+		}
+
+		let names = Shared<List<String>>(statement.read_names())
+		var rows = List<SqlRow>()
+		loop
+		{
+			let status = sqlite3_step(statement.handle)
+			if status == RESULT_DONE
+			{
+				return Ok(rows)
+			}
+
+			if status != RESULT_ROW
+			{
+				return Err(self.make_error())
+			}
+
+			rows.add(SqlRow(names: names.share(), values: statement.read_values()))
+		}
+	}
+
+	private fn make_error() -> Error
+	{
+		if self.handle == null
+		{
+			return Error.from("there is not enough memory for a database")
+		}
+
+		return Error.from(get_text(sqlite3_errmsg(self.handle)), sqlite3_extended_errcode(self.handle) as int)
+	}
+}
+
+private struct Statement
+{
+	handle: *void
+
+	drop
+	{
+		if self.handle != null
+		{
+			sqlite3_finalize(self.handle)
+		}
+	}
+
+	fn bind(index: int, value: SqlValue) -> i32
+	{
+		let place = index as i32
+		return match value
+		{
+			Null => sqlite3_bind_null(self.handle, place)
+			Integer(number) => sqlite3_bind_int64(self.handle, place, number)
+			Real(number) => sqlite3_bind_double(self.handle, place, number)
+			Text(text) => bind_text(self.handle, place, text)
+			Blob(data) => bind_blob(self.handle, place, data)
+		}
+	}
+
+	fn read_names() -> List<String>
+	{
+		var names = List<String>()
+		for column in 0..sqlite3_column_count(self.handle) as int
+		{
+			names.add(String.from(get_text(sqlite3_column_name(self.handle, column as i32))))
+		}
+
+		return names
+	}
+
+	fn read_values() -> List<SqlValue>
+	{
+		var values = List<SqlValue>()
+		for column in 0..sqlite3_column_count(self.handle) as int
+		{
+			values.add(read_value(self.handle, column as i32))
+		}
+
+		return values
+	}
+}
+
+private fn bind_text(statement: *void, index: i32, text: str) -> i32
+{
+	assert(text.len <= SIZE_LIMIT, "a value cannot be larger than 2 GB")
+	let data = if text.len == 0 { "".data } else { text.data }
+	return sqlite3_bind_text(statement, index, data, text.len as i32, COPY_DATA)
+}
+
+private fn bind_blob(statement: *void, index: i32, data: []u8) -> i32
+{
+	assert(data.len <= SIZE_LIMIT, "a value cannot be larger than 2 GB")
+	if data.len == 0
+	{
+		return sqlite3_bind_zeroblob(statement, index, 0)
+	}
+
+	return sqlite3_bind_blob(statement, index, data.data, data.len as i32, COPY_DATA)
+}
+
+private fn read_value(statement: *void, column: i32) -> SqlValue
+{
+	return match sqlite3_column_type(statement, column)
+	{
+		KIND_INTEGER => SqlValue.Integer(sqlite3_column_int64(statement, column) as int)
+		KIND_REAL => SqlValue.Real(sqlite3_column_double(statement, column))
+		KIND_TEXT => read_text_value(statement, column)
+		KIND_BLOB => read_blob_value(statement, column)
+		else => SqlValue.Null
+	}
+}
+
+private fn read_text_value(statement: *void, column: i32) -> SqlValue
+{
+	let text = sqlite3_column_text(statement, column)
+	return SqlValue.from(text[0..sqlite3_column_bytes(statement, column) as int] as str)
+}
+
+private fn read_blob_value(statement: *void, column: i32) -> SqlValue
+{
+	let data = sqlite3_column_blob(statement, column)
+	return SqlValue.from_bytes(data[0..sqlite3_column_bytes(statement, column) as int])
+}
+
+test "writes and reads every kind of value"
+{
+	let database = Database.open_memory().unwrap()
+	assert(database.run("CREATE TABLE Items (id INTEGER PRIMARY KEY, name TEXT, price REAL, data BLOB)").is_ok())
+	let insert = "INSERT INTO Items (name, price, data) VALUES (?, ?, ?)"
+	let quoted = "O'Neil\"; DROP TABLE Items; -- é"
+	assert(database.run(insert, [SqlValue.from(quoted), SqlValue.Real(1.5), SqlValue.from_bytes([0, 1, 255])]).unwrap() == 1)
+	assert(database.get_last_id() == 1)
+	assert(database.run(insert, [SqlValue.from(""), SqlValue.Null, SqlValue.Blob(List<u8>())]).is_ok())
+	let rows = database.query("SELECT * FROM Items ORDER BY id").unwrap()
+	assert(rows.len == 2 && rows[0].get_names().join(",") == "id,name,price,data")
+	assert(rows[0].get("id").get_integer().unwrap() == 1 && rows[0].get("name").get_text().unwrap() == quoted)
+	assert(rows[0].get("price").get_real().unwrap() == 1.5 && rows[0].get("data").get_bytes()[2] == 255)
+	assert(rows[1].get("name").get_text().unwrap() == "" && rows[1].get("price").is_null())
+	assert(!rows[1].get("data").is_null() && rows[1].get("data").get_bytes().len == 0)
+	assert(rows[0].get("missing") == null && rows[0].get("name").get_integer().is_none())
+}
+
+test "reads one row"
+{
+	let database = Database.open_memory().unwrap()
+	let row = database.query_one("SELECT ?1 + 1 AS total", [SqlValue.Integer(9223372036854775806)]).unwrap().unwrap()
+	assert(row.get("total").get_integer().unwrap() == 9223372036854775807 && row.values[0].to_string() == "9223372036854775807")
+	assert(database.query_one("SELECT 1 WHERE 0").unwrap().is_none())
+}
+
+test "runs a script"
+{
+	let database = Database.open_memory().unwrap()
+	assert(database.run_script("CREATE TABLE A (x); INSERT INTO A VALUES (1), (2);\n-- the end\n").is_ok())
+	assert(database.run("UPDATE A SET x = x + 1").unwrap() == 2 && database.run("CREATE TABLE B (x)").unwrap() == 0)
+	assert(database.run_script("INSERT INTO A VALUES (5); WRONG").is_error())
+}
+
+test "explains errors"
+{
+	let database = Database.open_memory().unwrap()
+	let wrong = database.query("SELECT * FROM Missing")
+	assert(wrong.get_error().message == "no such table: Missing")
+	assert(database.run("SELECT ?").is_error() && database.run("SELECT 1", [SqlValue.Null]).is_error())
+	assert(database.run("SELECT 1; SELECT 2").is_error() && database.run("").is_error() && database.run("-- nothing").is_error())
+	assert(database.run("SELECT 1; -- one").is_ok())
+	assert(Database.open_read_only("no-such-file.db").is_error())
+}
+
+test "keeps or undoes a transaction"
+{
+	let database = Database.open_memory().unwrap()
+	assert(database.run("CREATE TABLE A (x UNIQUE)").is_ok())
+	let link = &database
+	assert(database.run_transaction(fn()
+	{
+		link.run("INSERT INTO A VALUES (1)")?
+		return Ok()
+	}).is_ok())
+	assert(database.run_transaction(fn()
+	{
+		link.run("INSERT INTO A VALUES (2)")?
+		link.run("INSERT INTO A VALUES (1)")?
+		return Ok()
+	}).is_error())
+	assert(database.query("SELECT x FROM A").unwrap().len == 1)
+	assert(database.run("INSERT INTO A VALUES (3)").is_ok())
+}
+
+test "keeps a database in a file"
+{
+	let path = "sqlite-test-ю.db"
+	delete_file(path)
+	{
+		let database = Database.open(path).unwrap()
+		assert(database.run_script("CREATE TABLE A (x); INSERT INTO A VALUES ('kept')").is_ok())
+	}
+	{
+		let database = Database.open_read_only(path).unwrap()
+		assert(database.query_one("SELECT x FROM A").unwrap().unwrap().values[0].get_text().unwrap() == "kept")
+		assert(database.run("DELETE FROM A").is_error())
+	}
+	assert(delete_file(path))
+}

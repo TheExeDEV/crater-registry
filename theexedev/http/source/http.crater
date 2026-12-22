@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/http"
+version = "0.0.1"
+type = "package"
+description = "HTTP and HTTPS requests with the web client of Windows"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["http", "https", "network"]
+registry = "crater"
+publish = true

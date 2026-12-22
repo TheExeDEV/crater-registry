@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/crypto"
+version = "0.0.1"
+type = "package"
+description = "Hashes, signatures, passwords and encryption with Windows cryptography"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["crypto", "hash", "encryption"]
+registry = "crater"
+publish = true

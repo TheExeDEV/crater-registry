@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/sqlite"
+version = "0.0.1"
+type = "package"
+description = "SQLite databases with the SQLite library of Windows"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["sqlite", "sql", "database"]
+registry = "crater"
+publish = true

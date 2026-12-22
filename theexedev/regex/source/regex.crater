@@ -1,0 +1,10 @@
+[package]
+name = "theexedev/regex"
+version = "0.0.1"
+type = "package"
+description = "Regular expressions that never hang"
+authors = ["TheExe"]
+license = "MIT"
+keywords = ["regex", "text", "search"]
+registry = "crater"
+publish = true

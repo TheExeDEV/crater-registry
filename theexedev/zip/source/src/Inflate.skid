@@ -1,0 +1,334 @@
+import Tables
+
+private const FAST_BITS: int = 10
+
+private struct Decoder
+{
+	fast: List<int>
+	counts: [16]int
+	symbols: List<int>
+
+	static fn create(sizes: []int, is_single_allowed: bool) -> Result<Decoder, Error>
+	{
+		var decoder = Decoder()
+		for size in sizes
+		{
+			decoder.counts[size] += 1
+		}
+
+		decoder.counts[0] = 0
+		var left = 1
+		var used = 0
+		var offsets: [17]int
+		for size in 1..=LITERAL_BITS
+		{
+			left = left * 2 - decoder.counts[size]
+			if left < 0
+			{
+				return Err(make_error())
+			}
+
+			used += decoder.counts[size]
+			offsets[size + 1] = offsets[size] + decoder.counts[size]
+		}
+
+		if left > 0 && !(is_single_allowed && used <= 1)
+		{
+			return Err(make_error())
+		}
+
+		decoder.symbols.resize(used, 0)
+		for symbol, size in sizes
+		{
+			if size > 0
+			{
+				decoder.symbols[offsets[size]] = symbol
+				offsets[size] += 1
+			}
+		}
+
+		decoder.fill_fast()
+		return Ok(decoder)
+	}
+
+	private mut fn fill_fast()
+	{
+		self.fast.resize(1 << FAST_BITS, 0)
+		var code = 0
+		var index = 0
+		for size in 1..=FAST_BITS
+		{
+			for item in 0..self.counts[size]
+			{
+				var place = reverse_bits(code, size)
+				while place < self.fast.len
+				{
+					self.fast[place] = self.symbols[index] << 4 | size
+					place += 1 << size
+				}
+
+				code += 1
+				index += 1
+			}
+
+			code = code << 1
+		}
+	}
+}
+
+private struct BitReader
+{
+	data: []u8
+	position: int
+	buffer: u64
+	count: int
+
+	mut fn fill()
+	{
+		while self.count <= 56 && self.position < self.data.len
+		{
+			self.buffer = self.buffer | (self.data[self.position] as u64 << self.count as u64)
+			self.position += 1
+			self.count += 8
+		}
+	}
+
+	mut fn read(size: int) -> Result<int, Error>
+	{
+		if self.count < size
+		{
+			self.fill()
+			if self.count < size
+			{
+				return Err(make_error())
+			}
+		}
+
+		let value = (self.buffer & ((1 as u64 << size as u64) - 1)) as int
+		self.skip(size)
+		return Ok(value)
+	}
+
+	mut fn skip(size: int)
+	{
+		self.buffer = self.buffer >> size as u64
+		self.count -= size
+	}
+
+	mut fn read_symbol(decoder: Decoder) -> Result<int, Error>
+	{
+		if self.count < LITERAL_BITS
+		{
+			self.fill()
+		}
+
+		let entry = decoder.fast[(self.buffer & ((1 << FAST_BITS) - 1) as u64) as int]
+		if entry != 0
+		{
+			let size = entry & 15
+			if size > self.count
+			{
+				return Err(make_error())
+			}
+
+			self.skip(size)
+			return Ok(entry >> 4)
+		}
+
+		return self.read_long_symbol(decoder)
+	}
+
+	private mut fn read_long_symbol(decoder: Decoder) -> Result<int, Error>
+	{
+		var code = 0
+		var first = 0
+		var index = 0
+		for size in 1..=LITERAL_BITS
+		{
+			code = code | self.read(1)?
+			let count = decoder.counts[size]
+			if code - count < first
+			{
+				return Ok(decoder.symbols[index + code - first])
+			}
+
+			index += count
+			first = (first + count) << 1
+			code = code << 1
+		}
+
+		return Err(make_error())
+	}
+
+	mut fn align()
+	{
+		self.skip(self.count & 7)
+		self.position -= self.count / 8
+		self.buffer = 0
+		self.count = 0
+	}
+}
+
+fn inflate_data(data: []u8, used: *int, limit: int) -> Result<List<u8>, Error>
+{
+	var reader = BitReader(data: data)
+	var output = List<u8>()
+	loop
+	{
+		let is_last = reader.read(1)? == 1
+		match reader.read(2)?
+		{
+			0 => read_stored(mut reader, mut output, limit)?
+			1 =>
+			{
+				var distances = List<int>()
+				distances.resize(32, 5)
+				let literal_decoder = Decoder.create(make_fixed_sizes(), false)?
+				let distance_decoder = Decoder.create(distances, false)?
+				read_codes(mut reader, mut output, literal_decoder, distance_decoder, limit)?
+			}
+			2 => read_dynamic(mut reader, mut output, limit)?
+			else => return Err(make_error())
+		}
+
+		if is_last
+		{
+			reader.align()
+			*used = reader.position
+			return Ok(output)
+		}
+	}
+}
+
+private fn read_stored(mut reader: BitReader, mut output: List<u8>, limit: int) -> Result<void, Error>
+{
+	reader.align()
+	let size = reader.read(16)?
+	let check = reader.read(16)?
+	reader.align()
+	if size != 0xFFFF - check || reader.position + size > reader.data.len
+	{
+		return Err(make_error())
+	}
+
+	if output.len + size > limit
+	{
+		return Err(make_limit_error(limit))
+	}
+
+	output.add_all(reader.data[reader.position..reader.position + size])
+	reader.position += size
+	return Ok()
+}
+
+private fn read_dynamic(mut reader: BitReader, mut output: List<u8>, limit: int) -> Result<void, Error>
+{
+	let literal_count = reader.read(5)? + LENGTH_FIRST
+	let distance_count = reader.read(5)? + 1
+	let code_count = reader.read(4)? + 4
+	if literal_count > 286 || distance_count > DISTANCE_COUNT
+	{
+		return Err(make_error())
+	}
+
+	var code_sizes = List<int>()
+	code_sizes.resize(LENGTH_CODE_COUNT, 0)
+	for index in 0..code_count
+	{
+		code_sizes[LENGTH_ORDER[index]] = reader.read(3)?
+	}
+
+	let code_decoder = Decoder.create(code_sizes, false)?
+	var sizes = List<int>()
+	while sizes.len < literal_count + distance_count
+	{
+		let symbol = reader.read_symbol(code_decoder)?
+		if symbol < 16
+		{
+			sizes.add(symbol)
+			continue
+		}
+
+		if symbol == 16 && sizes.len == 0
+		{
+			return Err(make_error())
+		}
+
+		let value = if symbol == 16 { sizes[sizes.len - 1] } else { 0 }
+		let base = if symbol == 18 { 11 } else { 3 }
+		let extra = if symbol == 16 { 2 } else if symbol == 17 { 3 } else { 7 }
+		let count = base + reader.read(extra)?
+		if sizes.len + count > literal_count + distance_count
+		{
+			return Err(make_error())
+		}
+
+		sizes.resize(sizes.len + count, value)
+	}
+
+	if sizes[BLOCK_END] == 0
+	{
+		return Err(make_error())
+	}
+
+	let literal_decoder = Decoder.create(sizes[..literal_count], true)?
+	let distance_decoder = Decoder.create(sizes[literal_count..], true)?
+	return read_codes(mut reader, mut output, literal_decoder, distance_decoder, limit)
+}
+
+private fn read_codes(
+	mut reader: BitReader, mut output: List<u8>, literals: Decoder, distances: Decoder, limit: int) -> Result<void, Error>
+{
+	loop
+	{
+		let symbol = reader.read_symbol(literals)?
+		if symbol == BLOCK_END
+		{
+			return Ok()
+		}
+
+		if symbol < BLOCK_END
+		{
+			if output.len >= limit
+			{
+				return Err(make_limit_error(limit))
+			}
+
+			output.add(symbol as u8)
+			continue
+		}
+
+		let index = symbol - LENGTH_FIRST
+		if index >= LENGTH_BASES.len
+		{
+			return Err(make_error())
+		}
+
+		let length = LENGTH_BASES[index] + reader.read(LENGTH_EXTRA[index])?
+		let place = reader.read_symbol(distances)?
+		if place >= DISTANCE_COUNT
+		{
+			return Err(make_error())
+		}
+
+		let distance = DISTANCE_BASES[place] + reader.read(DISTANCE_EXTRA[place])?
+		if distance > output.len
+		{
+			return Err(make_error())
+		}
+
+		if output.len + length > limit
+		{
+			return Err(make_limit_error(limit))
+		}
+
+		let start = output.len - distance
+		for offset in 0..length
+		{
+			output.add(output[start + offset])
+		}
+	}
+}
+
+private fn make_error() -> Error => Error.from("the compressed data is damaged")
+private fn make_limit_error(limit: int) -> Error => Error.from("the unpacked data is larger than {limit} bytes")
