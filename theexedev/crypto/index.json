@@ -1,0 +1,43 @@
+{
+  "name": "theexedev/crypto",
+  "versions": [
+    {
+      "version": "0.0.1",
+      "sha256": "9d4e7d942d78e6c1af6a36e06b9538145df7c17188e6bcf37aec759d0cb338e4",
+      "published_at": "2026-12-22T14:10:05.8449885+00:00",
+      "manifest": {
+        "name": "theexedev/crypto",
+        "authors": [
+          "TheExe"
+        ],
+        "description": "Hashes, signatures, passwords and encryption with Windows cryptography",
+        "license": "MIT",
+        "version": "0.0.1",
+        "keywords": [
+          "crypto",
+          "hash",
+          "encryption"
+        ],
+        "registry": "crater",
+        "repository": "",
+        "publish_also_in": [],
+        "can_publish": true,
+        "import_to": "shared",
+        "path_to_main": "",
+        "path_to_definition_files": [],
+        "import_client": [],
+        "import_server": [],
+        "import_develop": [],
+        "import_skid": [],
+        "skid": {
+          "type": "package"
+        },
+        "import_relative": [],
+        "relative": "",
+        "overrides": []
+      },
+      "scripts": [],
+      "notes": "### Added\n\n- Hashes, HMAC, random bytes, password hashes, AES-256-GCM, hex and Base64."
+    }
+  ]
+}

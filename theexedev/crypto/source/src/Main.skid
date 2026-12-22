@@ -1,0 +1,511 @@
+private const HANDLE_FLAG_HMAC: u32 = 8
+private const USE_SYSTEM_RANDOM: u32 = 2
+private const MODE_VERSION: u32 = 1
+private const NONCE_SIZE: int = 12
+private const TAG_SIZE: int = 16
+private const KEY_SIZE: int = 32
+private const SALT_SIZE: int = 16
+private const PASSWORD_ROUNDS: int = 600000
+private const MAXIMUM_ROUNDS: int = 10000000
+private const PASSWORD_KIND: str = "pbkdf2-sha256"
+
+private struct CipherMode
+{
+	size: u32
+	version: u32
+	nonce: *u8
+	nonce_size: u32
+	extra: *u8
+	extra_size: u32
+	tag: *u8
+	tag_size: u32
+	mac: *u8
+	mac_size: u32
+	extra_total: u32
+	data_total: u64
+	flags: u32
+}
+
+private extern "bcrypt.dll"
+{
+	fn BCryptOpenAlgorithmProvider(algorithm: **void, name: *u16, implementation: *u16, flags: u32) -> i32
+	fn BCryptCloseAlgorithmProvider(algorithm: *void, flags: u32) -> i32
+	fn BCryptSetProperty(target: *void, name: *u16, value: *void, size: u32, flags: u32) -> i32
+	fn BCryptCreateHash(algorithm: *void, hash: **void, memory: *void, memory_size: u32, secret: *u8, secret_size: u32, flags: u32) -> i32
+	fn BCryptHashData(hash: *void, data: *u8, size: u32, flags: u32) -> i32
+	fn BCryptFinishHash(hash: *void, output: *u8, size: u32, flags: u32) -> i32
+	fn BCryptDestroyHash(hash: *void) -> i32
+	fn BCryptGenRandom(algorithm: *void, output: *u8, size: u32, flags: u32) -> i32
+	fn BCryptDeriveKeyPBKDF2(
+		algorithm: *void, password: *u8, password_size: u32, salt: *u8, salt_size: u32, rounds: u64, output: *u8,
+		size: u32, flags: u32) -> i32
+	fn BCryptGenerateSymmetricKey(
+		algorithm: *void, key: **void, memory: *void, memory_size: u32, secret: *u8, secret_size: u32, flags: u32) -> i32
+	fn BCryptDestroyKey(key: *void) -> i32
+	fn BCryptEncrypt(
+		key: *void, data: *u8, size: u32, mode: *CipherMode, block: *u8, block_size: u32, output: *u8,
+		output_size: u32, written: *u32, flags: u32) -> i32
+	fn BCryptDecrypt(
+		key: *void, data: *u8, size: u32, mode: *CipherMode, block: *u8, block_size: u32, output: *u8,
+		output_size: u32, written: *u32, flags: u32) -> i32
+}
+
+enum HashKind
+{
+	Md5
+	Sha1
+	Sha256
+	Sha384
+	Sha512
+
+	fn get_size() -> int
+	{
+		return match self
+		{
+			Md5 => 16
+			Sha1 => 20
+			Sha256 => 32
+			Sha384 => 48
+			Sha512 => 64
+		}
+	}
+
+	private fn get_name() -> *u16
+	{
+		return match self
+		{
+			Md5 => w"MD5"
+			Sha1 => w"SHA1"
+			Sha256 => w"SHA256"
+			Sha384 => w"SHA384"
+			Sha512 => w"SHA512"
+		}
+	}
+}
+
+struct Hasher
+{
+	private hash: *void
+	private size: int
+
+	drop
+	{
+		if self.hash != null
+		{
+			BCryptDestroyHash(self.hash)
+		}
+	}
+
+	static fn create(kind: HashKind = HashKind.Sha256) -> Hasher => Hasher.open(kind, zeroed<[]u8>(), 0)
+	static fn create_signed(kind: HashKind, key: []u8) -> Hasher => Hasher.open(kind, key, HANDLE_FLAG_HMAC)
+
+	private static fn open(kind: HashKind, key: []u8, flags: u32) -> Hasher
+	{
+		let algorithm = open_algorithm(kind.get_name(), flags)
+		defer BCryptCloseAlgorithmProvider(algorithm, 0)
+		var hash: *void = null
+		check(BCryptCreateHash(algorithm, &hash, null, 0, key.data, get_size(key), 0))
+		return Hasher(hash: hash, size: kind.get_size())
+	}
+
+	fn add(data: []u8)
+	{
+		assert(self.hash != null, "this hash is already finished")
+		check(BCryptHashData(self.hash, data.data, get_size(data), 0))
+	}
+
+	mut fn finish() -> List<u8>
+	{
+		assert(self.hash != null, "this hash is already finished")
+		var output = make_buffer(self.size)
+		check(BCryptFinishHash(self.hash, output.data, self.size as u32, 0))
+		BCryptDestroyHash(self.hash)
+		self.hash = null
+		return output
+	}
+}
+
+fn make_hash(data: []u8, kind: HashKind = HashKind.Sha256) -> List<u8>
+{
+	var hasher = Hasher.create(kind)
+	hasher.add(data)
+	return hasher.finish()
+}
+
+fn hash_text(text: str, kind: HashKind = HashKind.Sha256) -> String => to_hex(make_hash(text as []u8, kind))
+
+fn make_signature(key: []u8, data: []u8, kind: HashKind = HashKind.Sha256) -> List<u8>
+{
+	var hasher = Hasher.create_signed(kind, key)
+	hasher.add(data)
+	return hasher.finish()
+}
+
+fn is_same(first: []u8, second: []u8) -> bool
+{
+	if first.len != second.len
+	{
+		return false
+	}
+
+	var difference: u8 = 0
+	for index in 0..first.len
+	{
+		difference = difference | (first[index] ^ second[index])
+	}
+
+	return difference == 0
+}
+
+fn make_random(count: int) -> List<u8>
+{
+	assert(count >= 0, "a count cannot be negative")
+	var output = make_buffer(count)
+	if count > 0
+	{
+		check(BCryptGenRandom(null, output.data, get_size(output), USE_SYSTEM_RANDOM))
+	}
+
+	return output
+}
+
+fn make_key() -> List<u8> => make_random(KEY_SIZE)
+
+fn derive_key(password: str, salt: []u8, rounds: int = PASSWORD_ROUNDS, size: int = KEY_SIZE) -> List<u8>
+{
+	assert(rounds > 0 && size > 0, "a key needs at least one round and one byte")
+	let kind = HashKind.Sha256
+	let algorithm = open_algorithm(kind.get_name(), HANDLE_FLAG_HMAC)
+	defer BCryptCloseAlgorithmProvider(algorithm, 0)
+	let secret = password as []u8
+	var output = make_buffer(size)
+	check(
+		BCryptDeriveKeyPBKDF2(algorithm, secret.data, get_size(secret), salt.data, get_size(salt), rounds as u64,
+		output.data, size as u32, 0))
+	return output
+}
+
+fn hash_password(password: str) -> String
+{
+	let salt = make_random(SALT_SIZE)
+	let key = derive_key(password, salt)
+	return "{PASSWORD_KIND}${PASSWORD_ROUNDS}${to_base64(salt)}${to_base64(key)}"
+}
+
+fn check_password(password: str, saved: str) -> bool
+{
+	let parts = saved.split("$")
+	if parts.len != 4 || parts[0] != PASSWORD_KIND
+	{
+		return false
+	}
+
+	let rounds = parts[1].to_int().unwrap_or(0)
+	let salt = from_base64(parts[2]).unwrap_or(List<u8>())
+	let expected = from_base64(parts[3]).unwrap_or(List<u8>())
+	if rounds < 1 || rounds > MAXIMUM_ROUNDS || salt.len == 0 || expected.len != KEY_SIZE
+	{
+		return false
+	}
+
+	return is_same(derive_key(password, salt, rounds), expected)
+}
+
+fn encrypt(key: []u8, data: []u8, extra: []u8 = zeroed<[]u8>()) -> Result<List<u8>, Error>
+{
+	let cipher = Cipher.open(key)?
+	let nonce = make_random(NONCE_SIZE)
+	var output = make_buffer(NONCE_SIZE + data.len + TAG_SIZE)
+	copy_memory(output.data, nonce.data, NONCE_SIZE)
+	var mode = make_mode(output.data, extra, output.data + NONCE_SIZE + data.len)
+	var written: u32 = 0
+	let size = get_size(data)
+	let status = BCryptEncrypt(cipher.key, data.data, size, &mode, null, 0, output.data + NONCE_SIZE, size, &written, 0)
+	if status != 0
+	{
+		return Err(Error.from("the data cannot be encrypted", status as int))
+	}
+
+	return Ok(output)
+}
+
+fn decrypt(key: []u8, data: []u8, extra: []u8 = zeroed<[]u8>()) -> Result<List<u8>, Error>
+{
+	let cipher = Cipher.open(key)?
+	if data.len < NONCE_SIZE + TAG_SIZE
+	{
+		return Err(Error.from("the encrypted data is too short"))
+	}
+
+	let length = data.len - NONCE_SIZE - TAG_SIZE
+	var output = make_buffer(length)
+	var mode = make_mode(data.data, extra, data.data + NONCE_SIZE + length)
+	var written: u32 = 0
+	if BCryptDecrypt(cipher.key, data.data + NONCE_SIZE, length as u32, &mode, null, 0, output.data, length as u32, &written, 0) != 0
+	{
+		return Err(Error.from("the data was changed or the key is wrong"))
+	}
+
+	return Ok(output)
+}
+
+fn to_hex(data: []u8) -> String
+{
+	var output = String()
+	output.reserve(data.len * 2)
+	for code in data
+	{
+		output.add("{code:02x}")
+	}
+
+	return output
+}
+
+fn from_hex(text: str) -> List<u8>?
+{
+	if text.len % 2 != 0
+	{
+		return null
+	}
+
+	var output = List<u8>.with_capacity(text.len / 2)
+	for index in 0..text.len / 2
+	{
+		let high = get_hex_digit(text[index * 2])
+		let low = get_hex_digit(text[index * 2 + 1])
+		if high < 0 || low < 0
+		{
+			return null
+		}
+
+		output.add((high * 16 + low) as u8)
+	}
+
+	return Some(output)
+}
+
+private const BASE64_DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn to_base64(data: []u8) -> String
+{
+	var output = String()
+	output.reserve((data.len + 2) / 3 * 4)
+	for index in 0..data.len step 3
+	{
+		let count = min(data.len - index, 3)
+		var group = 0
+		for offset in 0..3
+		{
+			group = group * 256 + if offset < count { data[index + offset] as int } else { 0 }
+		}
+
+		for place in 0..4
+		{
+			let digit = group >> (18 - place * 6) & 63
+			output.add_byte(if place <= count { BASE64_DIGITS[digit] } else { '=' })
+		}
+	}
+
+	return output
+}
+
+fn from_base64(text: str) -> List<u8>?
+{
+	if text.len % 4 != 0
+	{
+		return null
+	}
+
+	var output = List<u8>.with_capacity(text.len / 4 * 3)
+	for index in 0..text.len step 4
+	{
+		let part = text[index..index + 4]
+		let is_last = index + 4 == text.len
+		let padding = if !is_last { 0 } else if part.ends_with("==") { 2 } else if part.ends_with("=") { 1 } else { 0 }
+		var group = 0
+		for place in 0..4
+		{
+			let digit = if place >= 4 - padding { 0 } else { BASE64_DIGITS.find(part[place..place + 1]) }
+			if digit < 0
+			{
+				return null
+			}
+
+			group = group * 64 + digit
+		}
+
+		if group & ((1 << (padding * 8)) - 1) != 0
+		{
+			return null
+		}
+
+		for place in 0..3 - padding
+		{
+			output.add((group >> (16 - place * 8) & 255) as u8)
+		}
+	}
+
+	return Some(output)
+}
+
+private struct Cipher
+{
+	algorithm: *void
+	key: *void
+
+	drop
+	{
+		if self.key != null
+		{
+			BCryptDestroyKey(self.key)
+		}
+
+		if self.algorithm != null
+		{
+			BCryptCloseAlgorithmProvider(self.algorithm, 0)
+		}
+	}
+
+	static fn open(key: []u8) -> Result<Cipher, Error>
+	{
+		if key.len != KEY_SIZE
+		{
+			return Err(Error.from("a key has {KEY_SIZE} bytes, not {key.len}"))
+		}
+
+		var cipher = Cipher()
+		cipher.algorithm = open_algorithm(w"AES", 0)
+		let mode: *u16 = w"ChainingModeGCM"
+		check(BCryptSetProperty(cipher.algorithm, w"ChainingMode", mode, ("ChainingModeGCM".len as u32 + 1) * 2, 0))
+		check(BCryptGenerateSymmetricKey(cipher.algorithm, &cipher.key, null, 0, key.data, KEY_SIZE as u32, 0))
+		return Ok(cipher)
+	}
+}
+
+private fn make_mode(nonce: *u8, extra: []u8, tag: *u8) -> CipherMode
+{
+	return CipherMode(
+		size: size_of<CipherMode>() as u32,
+		version: MODE_VERSION,
+		nonce: nonce,
+		nonce_size: NONCE_SIZE as u32,
+		extra: extra.data,
+		extra_size: get_size(extra),
+		tag: tag,
+		tag_size: TAG_SIZE as u32)
+}
+
+private fn open_algorithm(name: *u16, flags: u32) -> *void
+{
+	var algorithm: *void = null
+	check(BCryptOpenAlgorithmProvider(&algorithm, name, null, flags))
+	return algorithm
+}
+
+private fn make_buffer(size: int) -> List<u8>
+{
+	var output = List<u8>()
+	output.resize(size, 0)
+	return output
+}
+
+private fn get_size(data: []u8) -> u32
+{
+	assert(data.len <= 0x7FFFFFFF, "one call takes at most 2 GB")
+	return data.len as u32
+}
+
+private fn get_hex_digit(code: u8) -> int
+{
+	return match code
+	{
+		'0'..='9' => code as int - '0' as int
+		'a'..='f' => code as int - 'a' as int + 10
+		'A'..='F' => code as int - 'A' as int + 10
+		else => -1
+	}
+}
+
+private fn check(status: i32)
+{
+	if status != 0
+	{
+		panic("Windows cryptography failed with {status as u32:08x}")
+	}
+}
+
+test "makes the published hashes"
+{
+	assert(hash_text("abc", HashKind.Md5) == "900150983cd24fb0d6963f7d28e17f72")
+	assert(hash_text("abc", HashKind.Sha1) == "a9993e364706816aba3e25717850c26c9cd0d89d")
+	assert(hash_text("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+	assert(hash_text("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+	assert(make_hash("abc" as []u8, HashKind.Sha384).len == 48)
+	assert(hash_text("abc", HashKind.Sha512).starts_with("ddaf35a193617abacc417349ae204131"))
+}
+
+test "hashes data in parts"
+{
+	var hasher = Hasher.create()
+	hasher.add("a" as []u8)
+	hasher.add("bc" as []u8)
+	assert(to_hex(hasher.finish()) == hash_text("abc"))
+}
+
+test "signs data as in RFC 4231"
+{
+	let signature = make_signature("Jefe" as []u8, "what do ya want for nothing?" as []u8)
+	assert(to_hex(signature) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+	assert(is_same(signature, signature) && !is_same(signature, make_hash("abc" as []u8)))
+	assert(!is_same("ab" as []u8, "abc" as []u8))
+}
+
+test "derives keys and checks passwords"
+{
+	let key = derive_key("password", "salt" as []u8, 1)
+	assert(to_hex(key) == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+	let saved = hash_password("open sesame")
+	assert(check_password("open sesame", saved) && !check_password("open", saved))
+	assert(hash_password("open sesame") != saved)
+	assert(!check_password("open", "") && !check_password("open", "pbkdf2-sha256$x$AAAA$AAAA"))
+	assert(!check_password("open", "pbkdf2-sha256$1$AAAA$AAAA"))
+}
+
+test "decrypts only what was not changed"
+{
+	let key = make_key()
+	let secret = encrypt(key, "secret" as []u8, "header" as []u8).unwrap()
+	assert(secret.len == 6 + 28)
+	assert(is_same(decrypt(key, secret, "header" as []u8).unwrap(), "secret" as []u8))
+	assert(decrypt(key, secret).is_error() && decrypt(make_key(), secret, "header" as []u8).is_error())
+	var changed = secret.clone()
+	changed[14] = changed[14] ^ 1
+	assert(decrypt(key, changed, "header" as []u8).is_error())
+	assert(decrypt(key, "short" as []u8).is_error() && encrypt("short" as []u8, "x" as []u8).is_error())
+	let empty = encrypt(key, "" as []u8).unwrap()
+	assert(decrypt(key, empty).unwrap().len == 0)
+}
+
+test "decrypts a published AES-256-GCM vector"
+{
+	let key = from_hex("0000000000000000000000000000000000000000000000000000000000000000").unwrap()
+	let data = from_hex("000000000000000000000000cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919").unwrap()
+	assert(to_hex(decrypt(key, data).unwrap()) == "00000000000000000000000000000000")
+}
+
+test "converts hex and Base64"
+{
+	assert(to_base64("" as []u8) == "" && to_base64("f" as []u8) == "Zg==")
+	assert(to_base64("fo" as []u8) == "Zm8=" && to_base64("foobar" as []u8) == "Zm9vYmFy")
+	assert(is_same(from_base64("Zg==").unwrap(), "f" as []u8) && is_same(from_base64("Zm8=").unwrap(), "fo" as []u8))
+	assert(from_base64("Zg=").is_none() && from_base64("Zh==").is_none() && from_base64("Z===").is_none())
+	assert(from_base64("Zg==Zg==").is_none() && from_base64("Zm9*").is_none())
+	assert(is_same(from_hex("00fF").unwrap(), from_base64("AP8=").unwrap()))
+	assert(from_hex("0").is_none() && from_hex("0g").is_none())
+}
+
+test "makes different random bytes"
+{
+	assert(make_random(0).len == 0 && make_random(16).len == 16)
+	assert(!is_same(make_random(16), make_random(16)))
+}
